@@ -23,13 +23,28 @@ pub fn simplify(mut s: String) -> String {
                 vars.get(name)
                     .map(|v| v.as_str())
                     .or(fallback)
+                    .or(Some("inherit")) // what CSS does with an unknown one
                     .map(str::to_owned)
             });
         }
     }
+    if s.contains("currentcolor") {
+        s = s.replace("currentcolor", "currentColor");
+    }
     if s.contains("light-dark(") {
         s = calls(&s, "light-dark", &|a| {
             split_top(a).map(|(l, _)| l.trim().to_owned())
+        });
+    }
+    if s.contains("color-mix(") {
+        // Not mixed: the colour with the larger share.
+        s = calls(&s, "color-mix", &|a| {
+            let (x, y) = split_top(split_top(a)?.1)?;
+            let share = |c: &str| c.trim().rsplit_once(' ')?.1.strip_suffix('%')?.parse().ok();
+            let x_share: f32 = share(x).or(share(y).map(|p| 100.0 - p)).unwrap_or(50.0);
+            let c = if x_share < 50.0 { y } else { x }.trim();
+            let share = c.rsplit_once(' ').filter(|x| x.1.ends_with('%'));
+            Some(share.map_or(c, |x| x.0).to_owned())
         });
     }
     for f in ["color", "oklch", "oklab"] {
@@ -47,11 +62,29 @@ pub fn simplify(mut s: String) -> String {
 
 fn definitions(s: &str) -> HashMap<String, String> {
     let mut m: HashMap<String, String> = HashMap::new();
-    let (mut at, mut plain) = (0, false);
+    // Without comments: they may hold old definitions.
+    let s: &str = &s
+        .split("/*")
+        .enumerate()
+        .map(|(i, x)| match x.split_once("*/") {
+            Some((_, rest)) if i > 0 => rest,
+            _ => x,
+        })
+        .collect::<String>()
+        .replace("&quot;", "'");
+    // Values may end up inside an attribute, where its own kind of quote would end it.
+    let quote = if s.contains("='") { "" } else { "'" };
+    let (mut at, mut depth, mut plain) = (0, 0, false);
     while let Some(i) = s[at..].find("--") {
         let start = at + i;
-        if let Some(b) = s[at..start].rfind('{') {
-            plain = on_root(&s.as_bytes()[..at + b]);
+        for (j, b) in s[at..start].bytes().enumerate() {
+            match b {
+                b'{' => depth += 1,
+                b'}' => depth -= 1,
+                b'<' => depth = 0, // a tag, not a rule
+                _ => continue,
+            }
+            plain = b == b'{' && depth == 1 && on_root(&s.as_bytes()[..at + j]);
         }
         let name_len = s[start..]
             .bytes()
@@ -61,14 +94,19 @@ fn definitions(s: &str) -> HashMap<String, String> {
         let rest = s[at..].trim_start();
         if name_len > 2 && rest.starts_with(':') {
             let v = &rest[1..];
-            let end = v.find([';', '}', '"', '<']).unwrap_or(v.len());
+            // A quote ends an attribute, but not a value in a rule.
+            let end = v
+                .bytes()
+                .take(4096)
+                .position(|b| b";}<".contains(&b) || b == b'"' && depth < 1)
+                .unwrap_or(0);
             let e = m.entry(s[start..at].to_owned()).or_default();
             if plain || e.is_empty() {
                 *e = v[..end]
                     .trim()
                     .trim_end_matches("!important")
                     .trim()
-                    .to_owned();
+                    .replace(['"', '\''], quote);
             }
         }
     }
@@ -80,11 +118,8 @@ fn on_root(before: &[u8]) -> bool {
     let from = before.len().saturating_sub(300);
     let start = before[from..]
         .iter()
-        .rposition(|b| b"{}>;/[".contains(b))
+        .rposition(|b| b"{}>;[".contains(b))
         .map_or(from, |i| from + i + 1);
-    if start > 0 && before[start - 1] == b'{' {
-        return false;
-    }
     String::from_utf8_lossy(&before[start..])
         .split(',')
         .all(|x| matches!(x.trim(), ":root" | "svg" | "html" | "*"))
@@ -249,23 +284,26 @@ fn wide(f: &str, a: &str) -> Option<String> {
     )
 }
 
-/// rgb(1 2 3 / 50%) to rgba(1,2,3,0.5). Leaves the comma form alone.
+/// rgb(1 2 3 / 50%) and rgba(1, 2, 3, 50%) to rgba(1,2,3,0.5).
 fn spaced(f: &str, a: &str) -> Option<String> {
-    if a.contains(',') {
-        return None;
-    }
-    let (c, alpha) = parts(a)?;
+    let v: Vec<&str> = a
+        .split([',', '/', ' ', '\t', '\r', '\n'])
+        .filter(|x| !x.is_empty())
+        .collect();
     let base = f.trim_end_matches('a');
-    Some(match alpha {
-        Some(x) => format!(
-            "{base}a({},{},{},{})",
-            c[0],
-            c[1],
-            c[2],
-            number(x, 1.0)?.clamp(0.0, 1.0)
-        ),
-        None => format!("{base}({},{},{})", c[0], c[1], c[2]),
-    })
+    let pc = if base == "hsl" && !a.contains('%') {
+        "%"
+    } else {
+        ""
+    };
+    match v[..] {
+        [x, y, z] => Some(format!("{base}({x},{y}{pc},{z}{pc})")),
+        [x, y, z, o] => Some(format!(
+            "{base}a({x},{y}{pc},{z}{pc},{})",
+            number(o, 1.0)?.clamp(0.0, 1.0)
+        )),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -278,14 +316,19 @@ mod tests {
     fn colours() {
         assert_eq!(t("fill:color(display-p3 1 1 1)"), "fill:rgb(255,255,255)");
         assert_eq!(t("rgb(255 0 0 / 50%)"), "rgba(255,0,0,0.5)");
-        assert_eq!(t("rgb(1, 2, 3)"), "rgb(1, 2, 3)");
+        assert_eq!(t("rgb(1, 2, 3)"), "rgb(1,2,3)");
+        assert_eq!(t("rgba(1, 2, 3, 50%)"), "rgba(1,2,3,0.5)");
+        assert_eq!(t("hsl(240 100 50)"), "hsl(240,100%,50%)");
         assert_eq!(t("oklch(0.628 0.2577 29.23)"), "rgb(255,0,0)");
+        assert_eq!(t("color-mix(in srgb, #00f 58%, transparent)"), "#00f");
+        assert_eq!(t("color-mix(in srgb, #00f 10%, white)"), "white");
+        assert_eq!(t("currentcolor"), "currentColor");
         assert_eq!(t("stop-color(1 2 3)"), "stop-color(1 2 3)");
-        assert_eq!(t("light-dark(rgb(1, 2, 3), #fff)"), "rgb(1, 2, 3)");
+        assert_eq!(t("light-dark(rgb(1, 2, 3), #fff)"), "rgb(1,2,3)");
     }
     #[test]
     fn variables() {
-        assert_eq!(t(":root{--a: var(--b);--b:#123}x{fill:var(--a)}y{fill:var(--c, red)}z{fill:var(--d)}"), ":root{--a: #123;--b:#123}x{fill:#123}y{fill:red}z{fill:var(--d)}");
+        assert_eq!(t(":root{--a: var(--b);--b:#123}x{fill:var(--a)}y{fill:var(--c, red)}z{fill:var(--d)}"), ":root{--a: #123;--b:#123}x{fill:#123}y{fill:red}z{fill:inherit}");
         assert!(t(
             "<style>:root,svg{--a:#111}@media x{:root{--a:#222}}.dark{--a:#333}y{fill:var(--a)}"
         )
@@ -296,5 +339,16 @@ mod tests {
         );
         assert!(t("--a:var(--a)var(--a);x:var(--a)").len() < 100_000);
         assert_eq!(t("çvar(--ğ"), "çvar(--ğ");
+        // Only the root counts: not a comment, a media query, a child element.
+        for other in [
+            ":root{--a:#111;/* --a:#222; */}",
+            ":root{--a:#111}@media x{/* y */ :root{--a:#222}}",
+            ":root{--a:#111}@media x{z{b:c}:root{--a:#222}}",
+            ":root{--a:#111}</style><g style=\"--a:#222\"/><style>",
+        ] {
+            assert!(t(&format!("<style>{other}y{{fill:var(--a)}}")).contains("fill:#111"));
+        }
+        assert!(t("<style>:root{--f:\"A 3\",B}y{font-family:var(--f)}").contains("family:'A 3',B"));
+        assert!(t("<style>:root{--f:'A',B}</style><y font-family='var(--f)'/>").contains("='A,B'"));
     }
 }

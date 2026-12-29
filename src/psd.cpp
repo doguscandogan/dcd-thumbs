@@ -7,11 +7,10 @@ struct Psd {
     int clear = -1;
     bool hasPal = false, merged = true, alpha = false;
     Bytes jpeg, icc;
-    u64 layers = 0;
 };
 
 static void readHeader(Reader& r, Psd& p) {
-    if (r.be(4) != 0x38425053) throw Bad();
+    r.skip(4);
     p.ver = (int)r.be(2);
     if (p.ver != 1 && p.ver != 2) throw Bad();
     r.skip(6);
@@ -32,7 +31,6 @@ static void readHeader(Reader& r, Psd& p) {
 
     n = r.be(4);
     end = r.pos() + n;
-    if (end > r.size()) throw Bad();
     while (r.pos() + 12 <= end) {
         r.skip(4);
         int id = (int)r.be(2), name = (int)r.be(1);
@@ -56,33 +54,30 @@ static void readHeader(Reader& r, Psd& p) {
         r.seek(next);
     }
     r.seek(end);
-    p.layers = end;
 }
 
 // Finds out whether the merged image has transparency, then leaves the reader at the merged image.
 static void readLayers(Reader& r, Psd& p) {
-    r.seek(p.layers);
     int L = p.ver == 2 ? 8 : 4;
     u64 n = r.be(L), end = r.pos() + n;
-    if (n > r.size() || end > r.size()) throw Bad();
+    if (n > r.size() - r.pos()) throw Bad();
     if (n >= (u64)L + 2) {
         u64 info = r.be(L), at = r.pos();
         if (info >= 2)
             p.alpha = (short)r.be(2) < 0;
         else {  // 16-bit files keep their layers in a tagged block
-            if (info < n && at + info + 4 <= end) {
+            if (at + info + 4 <= end) {
                 r.seek(at + info);
                 u64 g = r.be(4);
                 if (r.pos() + g <= end) r.skip(g);
                 while (r.pos() + 12 <= end) {
                     UINT sig = (UINT)r.be(4), key = (UINT)r.be(4);
                     if (sig != '8BIM' && sig != '8B64') break;
-                    bool wide = p.ver == 2 &&
-                                (sig == '8B64' || key == 'Lr16' || key == 'Lr32' || key == 'Layr' || key == 'Mt16' ||
-                                 key == 'Mt32' || key == 'Mtrn' || key == 'LMsk' || key == 'Alph' || key == 'FMsk' ||
-                                 key == 'lnk2' || key == 'FEid' || key == 'FXid' || key == 'PxSD');
+                    bool wide = p.ver == 2 && (sig == '8B64' || key == 'Lr16' || key == 'Layr' || key == 'Mt16' ||
+                                               key == 'Mtrn' || key == 'LMsk' || key == 'Alph' || key == 'FMsk' ||
+                                               key == 'lnk2' || key == 'FEid' || key == 'FXid' || key == 'PxSD');
                     u64 len = r.be(wide ? 8 : 4);
-                    if (key == 'Mt16' || key == 'Mtrn' || key == 'Mt32') {
+                    if (key == 'Mt16' || key == 'Mtrn') {
                         p.alpha = true;
                         break;
                     }
@@ -90,7 +85,6 @@ static void readLayers(Reader& r, Psd& p) {
                         p.alpha = (short)r.be(2) < 0;
                         break;
                     }
-                    if (len > end - r.pos()) break;
                     len = (len + 3) & ~3ull;
                     if (len > end - r.pos()) break;
                     r.skip(len);
@@ -131,10 +125,7 @@ struct Merged {
 
 static Merged layout(Reader& r, Psd& p, int cx) {
     Merged m;
-    m.colors = p.mode == 3                                                                ? 3
-               : p.mode == 4                                                              ? 4
-               : (p.mode == 0 || p.mode == 1 || p.mode == 8 || (p.mode == 2 && p.hasPal)) ? 1
-                                                                                          : 0;
+    m.colors = p.mode == 3 ? 3 : p.mode == 4 ? 4 : (p.mode == 0 || p.mode == 1 || (p.mode == 2 && p.hasPal)) ? 1 : 0;
     m.bits1 = p.depth == 1 && p.mode == 0;
     m.indexed = p.mode == 2;
     if (!m.colors || p.ch < m.colors || !(m.bits1 || p.depth == 8 || (p.depth == 16 && !m.indexed))) throw Bad();
@@ -158,62 +149,55 @@ static Merged layout(Reader& r, Psd& p, int cx) {
     } else if ((u64)m.row * p.h * m.use > r.size() - r.pos())
         throw Bad();
 
-    // Reduce by a whole number, so that every pixel counts the same; shrink() does the rest.
-    int fw, fh;
-    fit(p.w, p.h, cx, fw, fh);
-    int whole = std::max(1, std::max(p.w, p.h) / (std::max(fw, fh) * (cx <= 512 ? 2 : 1)));
-    m.tw = std::max(1, p.w / whole);
-    m.th = std::max(1, p.h / whole);
+    fit(p.w, p.h, cx, m.tw, m.th);
     m.count = (size_t)m.tw * m.th;
     for (int i = 0; i < std::max(m.planes, 3); i++) m.c[i].assign(m.count, 0);
     return m;
 }
 
+// Reads the planes and reduces them to tw x th by exact area average.
 static void readPlanes(Reader& r, const Psd& p, Merged& m) {
     ULONGLONG deadline = GetTickCount64() + 6000;  // then settle for the embedded preview
-    int tw = m.tw;
-    std::vector<UINT> xs(tw + 1);
-    for (int x = 0; x <= tw; x++) xs[x] = (UINT)((u64)x * p.w / tw);
-    Bytes line(m.row), packed(m.row * 2 + 1024), wide(m.bits1 ? p.w : 0);
-    std::vector<u64> acc((size_t)tw * 4);
+    u64 tw = m.tw, th = m.th, w = p.w, h = p.h, area = w * h;
+    int fold = m.indexed ? 4 : 1;  // planes made from one stored plane
+    Bytes line(m.row), packed(m.row * 2 + 1024), wide(m.bits1 || m.indexed ? p.w : 0);
+    std::vector<u64> acc((size_t)tw * fold);
     size_t li = 0;
     for (int k = 0; k < m.use; k++) {
-        int y = 0;
-        for (int ty = 0; ty < m.th; ty++) {
-            int y1 = (int)((u64)(ty + 1) * p.h / m.th), rows = y1 - y;
+        std::fill(acc.begin(), acc.end(), 0);
+        for (u64 y = 0, ty = 0; y < h; y++) {
             if (GetTickCount64() > deadline) throw Bad();
-            std::fill(acc.begin(), acc.end(), 0);
-            for (; y < y1; y++) {
-                if (m.comp == 1) {
-                    UINT n = m.lens[li++];
-                    r.read(packed.data(), n);
-                    unpack(packed.data(), n, line.data(), m.row);
-                } else
-                    r.read(line.data(), m.row);
+            if (m.comp == 1) {
+                UINT n = m.lens[li++];
+                r.read(packed.data(), n);
+                unpack(packed.data(), n, line.data(), m.row);
+            } else
+                r.read(line.data(), m.row);
+            u64 below = (y + 1) * th, edge = (ty + 1) * h;
+            bool full = below >= edge;
+            u64 over = full ? below - edge : 0;  // the part of this row that belongs to the next output row
+            for (int q = 0; q < fold; q++) {
                 const BYTE* s = line.data();
-                if (m.bits1) {
+                if (m.bits1)
                     for (int x = 0; x < p.w; x++) wide[x] = (line[x >> 3] >> (7 - (x & 7)) & 1) ? 0 : 255;
-                    s = wide.data();
-                }
-                for (int tx = 0; tx < tw; tx++) {
-                    if (m.indexed) {
-                        for (UINT x = xs[tx]; x < xs[tx + 1]; x++)
-                            if (s[x] != p.clear) {
-                                for (int q = 0; q < 3; q++) acc[(size_t)tw * q + tx] += p.pal[q * 256 + s[x]];
-                                acc[(size_t)tw * 3 + tx] += 255;
-                            }
-                    } else {
-                        UINT v = 0;
-                        for (UINT x = xs[tx]; x < xs[tx + 1]; x++) v += s[(size_t)x * m.step];
-                        acc[tx] += v;
+                if (m.indexed)
+                    for (int x = 0; x < p.w; x++) wide[x] = s[x] == p.clear ? 0 : q == 3 ? 255 : p.pal[q * 256 + s[x]];
+                if (!wide.empty()) s = wide.data();
+                u64* sum = &acc[(size_t)tw * q];
+                for (u64 tx = 0; tx < tw; tx++) {
+                    size_t i = (size_t)(tx * w / tw), j = (size_t)(((tx + 1) * w - 1) / tw);
+                    UINT v = 0;
+                    for (size_t x = i; x <= j; x++) v += s[x * m.step];
+                    // the first and last pixel can lie partly outside
+                    u64 a = v * tw - s[i * m.step] * (tx * w - i * tw) - s[j * m.step] * ((j + 1) * tw - (tx + 1) * w);
+                    sum[tx] += a * (th - over);
+                    if (full) {
+                        m.c[k + q][(size_t)(ty * tw + tx)] = (BYTE)((sum[tx] + area / 2) / area);
+                        sum[tx] = a * over;
                     }
                 }
             }
-            for (int q = 0; q < (m.indexed ? 4 : 1); q++)
-                for (int tx = 0; tx < tw; tx++) {
-                    u64 area = (u64)(xs[tx + 1] - xs[tx]) * rows;
-                    m.c[k + q][(size_t)ty * tw + tx] = (BYTE)((acc[(size_t)tw * q + tx] + area / 2) / area);
-                }
+            ty += full;
         }
     }
 }
@@ -246,30 +230,25 @@ static HBITMAP fromMerged(Reader& r, Psd& p, int cx) {
     for (size_t i = 0; i < m.count; i++, d += 4) {
         int A = a.empty() ? 255 : a[i];
         for (int q = 0; q < 3; q++)
-            d[2 - q] = (BYTE)(m.indexed ? std::min<int>(A, c[q][i])
-                                        : (c[q][i] * A + 127) / 255);  // indexed: already premultiplied
+            d[2 - q] = (BYTE)(m.indexed ? c[q][i] : (c[q][i] * A + 127) / 255);  // indexed: already premultiplied
         d[3] = (BYTE)A;
     }
-    if (!a.empty()) {
-        if (shades(px.data(), m.count).empty) throw Bad();  // nothing to see
-        keepVisible(px.data(), m.tw, m.th, 80, 80);
-    }
-    int fw, fh;
-    fit(p.w, p.h, cx, fw, fh);
-    return shrink(px, m.tw, m.th, fw, fh);
+    keepVisible(px.data(), m.tw, m.th, 80, 80);
+    BYTE* bits;
+    HBITMAP b = makeBitmap(m.tw, m.th, &bits);
+    memcpy(bits, px.data(), px.size());
+    return b;
 }
 
 HBITMAP psdThumbnail(Reader& r, int cx) {
     Psd p;
     readHeader(r, p);
-    if (p.merged || p.jpeg.empty()) {
+    if (p.merged) {
         try {
             return fromMerged(r, p, cx);
         } catch (const Bad&) {
         }
     }
     if (p.jpeg.empty()) throw Bad();
-    std::vector<Preview> one;
-    one.push_back({'J', std::move(p.jpeg)});
-    return previewThumbnail(one, cx);
+    return previewThumbnail({p.jpeg}, cx);
 }

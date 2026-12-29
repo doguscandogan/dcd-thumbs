@@ -36,15 +36,17 @@ To remove it, double-click `Uninstall.cmd`. With `-Force`, the previous handlers
 
 ## Limits
 
-- EPS, INDD and older AI files saved without a preview keep their normal icon.
-- AI files saved without "Create PDF Compatible File" show Illustrator's notice page.
+- EPS, INDD and older AI files saved without a preview keep their normal icon, and so do EPS files with only a WMF preview.
+- AI files saved without "Create PDF Compatible File" show the small preview Illustrator stores, or its notice page.
+- PDF and AI files are drawn by Windows' own PDF engine, which leaves out a few kinds of images and shows some CMYK colours duller than Adobe apps.
 - PDFs with a password keep their normal icon, and so do PDFs with AES-256 editing restrictions, which Windows' PDF engine does not open.
 - White artwork in EPS and older AI files is on white, as in the stored preview, so it can look blank.
 - Very large files (PDF, AI, Sketch, KRA and ORA over 400 MB, SVG over 32 MB) and drawings that need more than 10 seconds or 1.5 GB of memory keep their normal icon.
 - PSDs saved without "Maximize Compatibility" have no full image inside, so they show the small preview, or nothing.
-- In SVG, CSS that depends on the page (media queries, positions set in CSS) is ignored.
-- Lab, multichannel and 32-bit PSDs use the small preview Photoshop stores in the file.
+- In SVG, animation and CSS that depends on the page (media queries, positions set in CSS) are ignored.
+- Lab, multichannel, duotone and 32-bit PSDs use the small preview Photoshop stores in the file.
 - Inside a OneDrive folder, Windows asks OneDrive for the thumbnail instead of this program. OneDrive handles PSD, PDF and SVG, but EPS, Sketch and older AI files stay without one there. Copies outside OneDrive work.
+- Krita files in an HDR colour space look gray, because the colour profile of the picture inside is not used.
 - A completely transparent file, such as an empty Krita template, keeps its normal icon.
 - INDD has been tested with only two real files that have a preview (InDesign CS2 and CS6). Reports are welcome.
 

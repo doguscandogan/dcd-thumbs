@@ -17,23 +17,14 @@ struct Transform {
     }
 };
 
-static bool isSrgb(const Bytes& icc) {
-    static const char a[] = "sRGB";
-    static const BYTE w[] = {0, 's', 0, 'R', 0, 'G', 0, 'B'};
-    return std::search(icc.begin(), icc.end(), a, a + 4) != icc.end() ||
-           std::search(icc.begin(), icc.end(), w, w + 8) != icc.end();
-}
-
 // Converts gray, RGB or CMYK planes (CMYK: 255 = no ink) to sRGB with the file's own profile. False if Windows cannot
 // use it.
 bool toSrgb(const Bytes& icc, int channels, Bytes* c, size_t count) {
-    if (icc.empty() || (channels == 3 && isSrgb(icc))) return false;
-    wchar_t dir[MAX_PATH], srgb[MAX_PATH];
-    DWORD n = sizeof dir;
-    if (!GetColorDirectoryW(nullptr, dir, &n) || !PathCombineW(srgb, dir, L"sRGB Color Space Profile.icm"))
-        return false;
+    if (icc.empty() && channels != 4) return false;
+    wchar_t srgb[] = L"sRGB Color Space Profile.icm", swop[] = L"RSWOP.icm";  // both come with Windows
     PROFILE a = {PROFILE_MEMBUFFER, (void*)icc.data(), (DWORD)icc.size()};
-    PROFILE b = {PROFILE_FILENAME, srgb, (DWORD)((wcslen(srgb) + 1) * sizeof(wchar_t))};
+    if (icc.empty()) a = {PROFILE_FILENAME, swop, sizeof swop};
+    PROFILE b = {PROFILE_FILENAME, srgb, sizeof srgb};
     Profile from{OpenColorProfileW(&a, PROFILE_READ, FILE_SHARE_READ, OPEN_EXISTING)},
         to{OpenColorProfileW(&b, PROFILE_READ, FILE_SHARE_READ, OPEN_EXISTING)};
     if (!from.h || !to.h) return false;
@@ -44,7 +35,7 @@ bool toSrgb(const Bytes& icc, int channels, Bytes* c, size_t count) {
         return false;
     HPROFILE ps[2] = {from.h, to.h};
     DWORD intent[2] = {INTENT_RELATIVE_COLORIMETRIC, INTENT_RELATIVE_COLORIMETRIC};
-    Transform t{CreateMultiProfileTransform(ps, 2, intent, 2, NORMAL_MODE, INDEX_DONT_CARE)};
+    Transform t{CreateMultiProfileTransform(ps, 2, intent, 2, BEST_MODE, INDEX_DONT_CARE)};
     if (!t.h) return false;
     COLORTYPE type = channels == 1 ? COLOR_GRAY : channels == 3 ? COLOR_RGB : COLOR_CMYK;
 
@@ -52,18 +43,22 @@ bool toSrgb(const Bytes& icc, int channels, Bytes* c, size_t count) {
     // light.
     auto lin = [](double v) { return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4); };
     auto enc = [](double v) { return v <= 0.0031308 ? v * 12.92 : 1.055 * pow(v, 1 / 2.4) - 0.055; };
-    BYTE curve[4097];
+    BYTE curve[4096];
     double black = 0;
     if (channels == 4) {
         COLOR k = {}, x = {};
         k.cmyk.cyan = k.cmyk.magenta = k.cmyk.yellow = k.cmyk.black = 65535;
+        HPROFILE back[2] = {to.h, from.h};
+        DWORD perceptual[2] = {INTENT_PERCEPTUAL, INTENT_PERCEPTUAL};
+        Transform ink{CreateMultiProfileTransform(back, 2, perceptual, 2, BEST_MODE, INDEX_DONT_CARE)};
+        if (ink.h) TranslateColors(ink.h, &x, 1, COLOR_RGB, &k, type);  // the mix this profile uses for black
         if (!TranslateColors(t.h, &k, 1, type, &x, COLOR_RGB)) return false;
         black = std::min(0.18, 0.2126 * lin(x.rgb.red / 65535.0) + 0.7152 * lin(x.rgb.green / 65535.0) +
                                    0.0722 * lin(x.rgb.blue / 65535.0));
     }
-    for (int i = 0; i <= 4096; i++)
+    for (int i = 0; i < 4096; i++)
         curve[i] =
-            (BYTE)(255 * std::min(1.0, std::max(0.0, enc(std::max(0.0, (lin(i / 4096.0) - black) / (1 - black))))) +
+            (BYTE)(255 * std::min(1.0, std::max(0.0, enc(std::max(0.0, (lin(i / 4095.0) - black) / (1 - black))))) +
                    0.5);
 
     std::vector<COLOR> px(65536);

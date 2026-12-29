@@ -6,29 +6,34 @@ from PIL import Image
 HERE = os.path.dirname(os.path.abspath(__file__))
 TEST = os.path.join(HERE, '..', 'build', 'test.exe')
 W, H = 40, 30
-MODES = {'gray': (1, 1), 'rgb': (3, 3), 'cmyk': (4, 4), 'duotone': (8, 1)}  # number in the file, colour channels
-INK = {'gray': [90], 'rgb': [200, 60, 30], 'cmyk': [255, 0, 0, 255], 'duotone': [90]}  # cmyk: 255 is no ink
-WANT = {'gray': (90, 90, 90), 'rgb': (200, 60, 30), 'cmyk': (255, 0, 0), 'duotone': (90, 90, 90)}
+MODES = {'gray': (1, 1), 'rgb': (3, 3), 'cmyk': (4, 4)}  # number in the file, colour channels
+INK = {'gray': [90], 'rgb': [200, 60, 30], 'cmyk': [255, 0, 0, 255]}  # cmyk: 255 is no ink
+WANT = {'gray': (90, 90, 90), 'rgb': (200, 60, 30), 'cmyk': (228, 36, 26)}  # cmyk: as Windows' SWOP profile
 
 
-def gray_profile():
-    """A small valid profile: gray with a gamma of 1, so that using it is easy to tell from ignoring it."""
-    curve = b'curv' + bytes(4) + struct.pack('>IHH', 1, 0x0100, 0)
-    white = b'XYZ ' + bytes(4) + struct.pack('>iii', 0xF6D6, 0x10000, 0xD32D)
-    name = b'desc' + bytes(4) + struct.pack('>I', 5) + b'gray\0' + bytes(78)
-    rights = b'text' + bytes(4) + b'none\0'
-    tags, body, at = b'', b'', 128 + 4 + 4 * 12
-    for key, data in ((b'cprt', rights), (b'desc', name), (b'wtpt', white), (b'kTRC', curve)):
+def profile(mode):
+    """A small valid profile with a gamma of 1, so that using it is easy to tell from ignoring it."""
+    def xyz(*v):
+        return b'XYZ ' + bytes(4) + struct.pack('>iii', *(round(x * 65536) for x in v))
+    white, curve = (0.9642, 1, 0.8249), b'curv' + bytes(4) + struct.pack('>IHH', 1, 0x0100, 0)
+    name = {'gray': b'gray\0', 'rgb': b'sRGB (linear)\0'}[mode]
+    parts = {b'cprt': b'text' + bytes(4) + b'none\0', b'wtpt': xyz(*white),
+             b'desc': b'desc' + bytes(4) + struct.pack('>I', len(name)) + name + bytes(78)}
+    parts |= {b'kTRC': curve} if mode == 'gray' else {
+        b'rXYZ': xyz(0.4360, 0.2225, 0.0139), b'gXYZ': xyz(0.3851, 0.7169, 0.0971), b'bXYZ': xyz(0.1431, 0.0606, 0.7141),
+        b'rTRC': curve, b'gTRC': curve, b'bTRC': curve}
+    tags, body, at = b'', b'', 128 + 4 + 12 * len(parts)
+    for key, data in parts.items():
         data += bytes(-len(data) % 4)
         tags += key + struct.pack('>II', at + len(body), len(data))
         body += data
     head = bytearray(128)
     head[0:4] = struct.pack('>I', at + len(body))
     head[8:12] = b'\x02\x10\0\0'
-    head[12:24] = b'mntrGRAYXYZ '
+    head[12:24] = b'mntr' + mode.upper().encode().ljust(4) + b'XYZ '
     head[36:40] = b'acsp'
-    head[68:80] = struct.pack('>iii', 0xF6D6, 0x10000, 0xD32D)
-    return bytes(head) + struct.pack('>I', 4) + tags + body
+    head[68:80] = xyz(*white)[8:]
+    return bytes(head) + struct.pack('>I', len(parts)) + tags + body
 
 
 def packbits(row):
@@ -51,13 +56,13 @@ def psd(mode, depth, packed, alpha, big, icc):
 
 
 def psd_cases():
-    icc = gray_profile()
-    for mode, depth, packed, alpha, big, profile in itertools.product(MODES, (8, 16), (0, 1), (0, 1), (0, 1), (0, 1)):
-        if profile and mode != 'gray':
+    linear = {'gray': (160,) * 3, 'rgb': (228, 133, 96)}  # WANT, read as linear light
+    for mode, depth, packed, alpha, big, icc in itertools.product(MODES, (8, 16), (0, 1), (0, 1), (0, 1), (0, 1)):
+        if icc and mode not in linear:
             continue
-        name = f'{mode} {depth} bit{" packed" * packed}{" alpha" * alpha}{" profile" * profile}.{"psb" if big else "psd"}'
-        want = (160,) * 3 if profile else WANT[mode]
-        yield name, psd(mode, depth, packed, alpha, big, icc if profile else b''), (*want, 128 if alpha else 255)
+        name = f'{mode} {depth} bit{" packed" * packed}{" alpha" * alpha}{" profile" * icc}.{"psb" if big else "psd"}'
+        want = linear[mode] if icc else WANT[mode]
+        yield name, psd(mode, depth, packed, alpha, big, profile(mode) if icc else b''), (*want, 128 if alpha else 255)
 
 
 RED, GREEN, WHITE = (200, 40, 30, 255), (30, 150, 60, 255), (255, 255, 255, 255)
@@ -68,6 +73,31 @@ def picture(colour, kind):
     im = Image.new('RGBA', (64, 48), colour)
     im.save(f, 'PNG') if kind == 'PNG' else im.convert('RGB').save(f, kind, quality=95)
     return f.getvalue()
+
+
+def flat_psd(number, depth, channels, data, w=W, h=H, palette=b'', alpha=False, **resources):
+    ids = {'preview': 1036, 'clear': 1047, 'version': 1057}
+    res = b''.join(b'8BIM' + struct.pack('>HHI', ids[k], 0, len(d)) + d + bytes(len(d) % 2) for k, d in resources.items())
+    return b'8BPS' + struct.pack('>H6xHIIHH', 1, channels, h, w, depth, number) + struct.pack('>I', len(palette)) + palette \
+        + struct.pack('>I', len(res)) + res + struct.pack('>IIh', 6, 2, -1 if alpha else 1) + b'\0\0' + data
+
+
+def special_psd_cases():
+    green, white = (bytes(28) + picture(c, 'JPEG') for c in (GREEN, WHITE))
+    dots, red = W * H, b''.join(bytes([v]) * (W * H) for v in RED[:3])
+    yield 'cut off.psd', flat_psd(3, 8, 3, red[:-9], preview=green), GREEN
+    yield 'duotone.psd', flat_psd(8, 8, 1, bytes(dots), preview=green), GREEN
+    yield 'lab.psd', flat_psd(9, 8, 3, red, preview=green), GREEN
+    yield 'not merged.psd', flat_psd(3, 8, 3, red, version=bytes(5)), None
+    yield 'not merged, preview.psd', flat_psd(3, 8, 3, red, version=bytes(5), preview=green), GREEN
+    yield 'transparent.psd', flat_psd(3, 8, 4, b'\xff' * 3 * dots + bytes(dots), alpha=True, preview=white), None
+    palette = b''.join(bytes([v]) * 256 for v in RED[:3])
+    yield 'indexed.psd', flat_psd(2, 8, 1, b'\7' * dots, palette=palette, clear=b'\0\6'), RED
+    yield 'indexed transparent.psd', flat_psd(2, 8, 1, b'\7' * dots, palette=palette, clear=b'\0\7'), None
+    yield 'bitmap.psd', flat_psd(0, 1, 1, b'\xff' * (dots // 8)), (0, 0, 0, 255)
+    # Column 128 of 256 covers 1000.5 to 1008.3 of 2001, and the edge is at 1004.
+    edge = b''.join((bytes([a]) * 1004 + bytes([b]) * 997) * 20 for a, b in zip(RED[:3], GREEN))
+    yield 'large.psd', flat_psd(3, 8, 3, edge, 2001, 20), (106, 101, 47, 255)
 
 
 def pdf(drawing, comment=b''):
@@ -115,6 +145,7 @@ def document_cases():
     yield 'utf16.svg', svg(fill).decode().encode('utf-16'), RED
     yield 'variable.svg', svg(b'fill:var(--a)', b'<style>:root{--a:#c8281e}</style>'), RED
     yield 'modern colour.svg', svg(b'fill:rgb(200 40 30 / 100%)'), RED
+    yield 'unknown variable.svg', b'<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30" fill="#c8281e"><rect width="40" height="30" fill="var(--a)"/></svg>', RED
     yield 'linked file.svg', svg(b'fill:none', b'<image href="file:///C:/Windows/Web/Screen/img100.jpg" width="40" height="30"/>'), None
     yield 'empty.svg', svg(b'fill:none'), None
     yield 'bomb.svgz', gzip.compress(svg(fill, b' ' * (40 << 20))), None
@@ -124,9 +155,17 @@ def document_cases():
     yield 'broken.pdf', pdf(red_page)[:60], None
     yield 'page.ai', pdf(red_page, b'%Adobe Illustrator\n'), RED
     yield 'white logo.ai', pdf(b'1 g 80 30 40 40 re f', b'%Adobe Illustrator\n'), WHITE
-    yield 'stored preview.ai', pdf(red_page, b'%Adobe Illustrator\n' + xmp(GREEN).replace(b'\n', b'') + b'\n'), GREEN
+    yield 'white logo.pdf', pdf(b'1 g 80 30 40 40 re f'), WHITE
+    yield 'white boxes.ai', pdf(b'1 g 20 20 160 60 re f 0 g 20 5 60 6 re f', b'%Adobe Illustrator\n'), WHITE
+    yield 'stored preview.ai', pdf(red_page, b'%Adobe Illustrator\n' + xmp(GREEN).replace(b'\n', b'') + b'\n'), RED
+
+    notice = b'%Adobe Illustrator application/vnd.adobe.illustrator\n'  # saved without PDF content
+    yield 'notice.ai', pdf(red_page, notice + xmp(GREEN).replace(b'\n', b'') + b'\n'), GREEN
+    yield 'broken.ai', pdf(red_page, b'%Adobe Illustrator\n' + xmp(GREEN).replace(b'\n', b'') + b'\n')[:-200], GREEN
+    yield 'placed picture.pdf', pdf(red_page, xmp(GREEN).replace(b'\n', b'') + b'\n')[:-200], None
 
     yield 'preview.eps', b'%!PS-Adobe-3.1 EPSF-3.0\n' + xmp(RED), RED
+    yield 'attribute.eps', b'%!PS-Adobe-3.1 EPSF-3.0\n<rdf:li xmpGImg:image="' + base64.b64encode(picture(RED, 'JPEG')) + b'"/>', RED
     yield 'no preview.eps', b'%!PS-Adobe-3.1 EPSF-3.0\nshowpage\n', None
     tiff = picture(RED, 'TIFF')
     head = struct.pack('<7IH', 0xC6D3D0C5, 30, 10, 0, 0, 40, len(tiff), 0xFFFF)
@@ -145,7 +184,7 @@ def document_cases():
 
 
 def main():
-    cases = [*psd_cases(), *document_cases()]
+    cases = [*psd_cases(), *special_psd_cases(), *document_cases()]
     bad = 0
     with tempfile.TemporaryDirectory() as tmp:
         files = [os.path.join(tmp, name) for name, _, _ in cases]
@@ -162,8 +201,8 @@ def main():
                 im = Image.open(path).convert('RGBA')
                 got, corner = im.getpixel((im.width // 2, im.height // 2)), im.getpixel((1, 1))
             right = got == want if None in (got, want) else max(abs(a - b) for a, b in zip(got, want)) <= 4
-            if name == 'white logo.ai':  # has to be on the checkerboard
-                right = right and corner[0] in (92, 116)
+            if name in ('white logo.ai', 'white logo.pdf', 'white boxes.ai'):  # only a logo has to be on the checkerboard
+                right = right and (corner[0] in (92, 116)) == name.startswith('white logo')
             if not right:
                 bad += 1
                 print('wrong:', name, 'got', got, 'want', want)

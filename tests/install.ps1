@@ -45,6 +45,18 @@ Invoke-Script -More '-Formats', '.psd,.svg'
 $n = Get-Registered; if ($n -ne 2) { throw "Expected 2 formats, found $n" }
 Invoke-Script -More '-Uninstall'
 $n = Get-Registered; if ($n) { throw "$n formats left after uninstall" }
+
+# A format taken over with -Force goes back to its previous handler, unless that one is gone by then.
+$classes = 'HKLM:\SOFTWARE\Classes'; $other = '{11111111-1111-1111-1111-111111111111}'
+$key = "$classes\.kra\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}"
+foreach ($gone in $false, $true) {
+    New-Item $key, "$classes\CLSID\$other" -Force | Out-Null; Set-Item $key $other
+    Invoke-Script -More '-Formats', '.kra', '-Force'
+    $n = Get-Registered; if ($n -ne 1) { throw "Expected .kra to be taken over, found $n formats" }
+    if ($gone) { Remove-Item "$classes\CLSID\$other" }
+    Invoke-Script -More '-Uninstall'
+    if ($gone) { if (Test-Path "$classes\.kra") { throw '.kra is left in the registry' } }
+    elseif ((Get-Item $key).GetValue('') -ne $other) { throw 'The previous handler was not put back' }
+}
 Remove-Item -LiteralPath $tmp -Recurse; Remove-Item $sample
-'Installed, drawn by Windows, narrowed to two formats, and uninstalled.'
-exit 0
+'Installed, drawn by Windows, narrowed to two formats, uninstalled, and a previous handler put back.'

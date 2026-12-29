@@ -4,7 +4,7 @@ mod css;
 use resvg::{tiny_skia, usvg};
 use std::io::{Cursor, Read};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 /// Hands memory to the caller. It is never freed: the program draws one picture and exits.
 unsafe fn give(v: Vec<u8>, out: *mut *mut u8, len: *mut usize) {
@@ -13,19 +13,35 @@ unsafe fn give(v: Vec<u8>, out: *mut *mut u8, len: *mut usize) {
     *out = Box::into_raw(b) as *mut u8;
 }
 
+/// The installed fonts, under the names that browsers know them by.
 fn fonts() -> Arc<usvg::fontdb::Database> {
-    static DB: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
-    DB.get_or_init(|| {
-        let mut db = usvg::fontdb::Database::new();
-        db.load_system_fonts();
-        db.set_serif_family("Times New Roman");
-        db.set_sans_serif_family("Arial");
-        db.set_cursive_family("Comic Sans MS");
-        db.set_fantasy_family("Impact");
-        db.set_monospace_family("Courier New");
-        Arc::new(db)
-    })
-    .clone()
+    let mut db = usvg::fontdb::Database::new();
+    db.load_system_fonts();
+    db.set_monospace_family("Consolas");
+    // To fontdb "Arial Black" is Arial with weight 900. Add such names as families of their own.
+    for mut f in db.faces().cloned().collect::<Vec<_>>() {
+        if let Some((_, style)) = f.post_script_name.split_once('-') {
+            f.families[0].0 += &format!(" {style}");
+            db.push_face_info(f);
+        }
+    }
+    // Names that browsers map to another font when it is not installed.
+    for (name, real) in [
+        ("Helvetica", "Arial"),
+        ("Courier", "Courier New"),
+        ("system-ui", "Segoe UI"),
+    ] {
+        if db.faces().any(|f| f.families[0].0 == name) {
+            continue;
+        }
+        for mut f in db.faces().cloned().collect::<Vec<_>>() {
+            if f.families[0].0 == real {
+                f.families[0].0 = name.into();
+                db.push_face_info(f);
+            }
+        }
+    }
+    Arc::new(db)
 }
 
 /// Unpacks SVGZ (up to 32 MB) and turns UTF-16 and old single-byte encodings into UTF-8.
@@ -44,12 +60,8 @@ fn text(data: &[u8]) -> Option<String> {
         d = &unpacked;
     }
     let wide = |d: &[u8], f: fn([u8; 2]) -> u16| {
-        String::from_utf16_lossy(
-            &d[2..]
-                .chunks_exact(2)
-                .map(|c| f([c[0], c[1]]))
-                .collect::<Vec<_>>(),
-        )
+        let (pairs, _) = d[2..].as_chunks();
+        String::from_utf16_lossy(&pairs.iter().map(|&c| f(c)).collect::<Vec<_>>())
     };
     Some(if d.starts_with(&[0xff, 0xfe]) {
         wide(d, u16::from_le_bytes)
@@ -119,9 +131,9 @@ fn preview(data: &[u8]) -> Option<Vec<u8>> {
         "preview.png",
         "Thumbnails/thumbnail.png",
     ] {
-        if let Ok(f) = z.by_name(name) {
+        if let Ok(mut f) = z.by_name(name) {
             let mut v = Vec::new();
-            if f.take(64 << 20).read_to_end(&mut v).is_ok() && v.starts_with(b"\x89PNG") {
+            if f.read_to_end(&mut v).is_ok() && v.starts_with(b"\x89PNG") {
                 return Some(v);
             }
         }

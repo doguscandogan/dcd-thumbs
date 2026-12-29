@@ -7,7 +7,6 @@
 param([switch]$Uninstall, [switch]$Force,
       [string[]]$Formats)
 $all = @('.psd', '.psb', '.psdt', '.ai', '.ait', '.eps', '.pdf', '.svg', '.svgz', '.indd', '.indt', '.sketch', '.kra', '.ora')
-if (-not $Formats) { $Formats = $all }
 $ErrorActionPreference = 'Stop'
 $id = '{7C0E6B52-3D0B-4E0C-9A5E-6B1F2D8C41A7}'; $thumb = '{e357fccd-a995-4576-b01f-234630154e96}'
 $dir = "$env:ProgramFiles\DcdThumbs"; $dll = "$dir\DcdThumbs.dll"; $files = 'DcdThumbs.dll', 'DcdThumbsWorker.exe'
@@ -33,31 +32,35 @@ function Remove-Files {
     Get-ChildItem $dir -Filter 'old-*.tmp' -ErrorAction SilentlyContinue | Remove-Item -ErrorAction SilentlyContinue
 }
 
-# Gives formats back to whatever handled them before.
+# Gives formats back to whatever handled them before, if that is still installed.
 function Remove-Formats([string[]]$Keep) {
     $before = Get-Item "$own\Previous" -ErrorAction SilentlyContinue
-    $root = (Get-Hive $c).OpenSubKey($c.Substring(6))
+    $root = (Get-Hive $c).OpenSubKey($c.Substring(6), $true)
     foreach ($e in $root.GetSubKeyNames() | Where-Object { $_ -like '.*' -and $_ -notin $Keep }) {
         if ((Get-Default "$c\$e\ShellEx\$thumb") -ne $id) { continue }
         $old = if ($before) { $before.GetValue($e) }
-        if ($old) { Set-Default "$c\$e\ShellEx\$thumb" $old; continue }
-        $x = $root.OpenSubKey("$e\ShellEx", $true); $x.DeleteSubKeyTree($thumb)
-        $empty = -not $x.SubKeyCount -and -not $x.ValueCount; $x.Close()
-        if ($empty) { $x = $root.OpenSubKey($e, $true); $x.DeleteSubKey('ShellEx'); $x.Close() }
+        if ($old -and $root.OpenSubKey("CLSID\$old")) { Set-Default "$c\$e\ShellEx\$thumb" $old; continue }
+        $root.DeleteSubKeyTree("$e\ShellEx\$thumb")
+        foreach ($k in "$e\ShellEx", $e) {
+            $x = $root.OpenSubKey($k)
+            if (-not $x.SubKeyCount -and -not $x.ValueCount) { $root.DeleteSubKey($k) }
+            $x.Close()
+        }
     }
     $root.Close()
 }
 
+if (-not [Environment]::Is64BitProcess) { throw 'Run this in 64-bit PowerShell.' }
 if ($Uninstall) {
     Remove-Formats
     if (Test-Path $own) { Remove-Item $own -Recurse }
     Remove-ItemProperty $approved $id -ErrorAction SilentlyContinue
     Remove-Files
-    if ((Test-Path $dir) -and -not (Get-ChildItem $dir)) { Remove-Item $dir }
+    if (Test-Path $dir) { if (Get-ChildItem $dir) { [void][Dcd.Native]::MoveFileEx($dir, [IntPtr]::Zero, 4) } else { Remove-Item $dir } }
     'DCD Thumbs removed.'
 } else {
-    if (-not [Environment]::Is64BitProcess) { throw 'Run this in 64-bit PowerShell.' }
     $Formats = @($Formats -split '[,;\s]+' | Where-Object { $_ } | ForEach-Object { '.' + $_.Trim('.').ToLowerInvariant() })
+    if (-not $Formats) { $Formats = $all }
     $odd = $Formats | Where-Object { $_ -notin $all }
     if ($odd) { throw "Not supported: $odd. Choose from: $all" }
     $src = $PSScriptRoot, "$PSScriptRoot\build" | Where-Object { $d = $_; -not ($files | Where-Object { -not (Test-Path -LiteralPath "$d\$_") }) } | Select-Object -First 1
@@ -80,7 +83,8 @@ if ($Uninstall) {
         }
         Set-Default $p $id
         # A registration for this user only, or one on the file type, wins over ours and is not ours to change.
-        $type = Get-Default "$c\$e"
+        $type = [Microsoft.Win32.Registry]::GetValue("HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\$e\UserChoice", 'ProgId', '')
+        if (-not $type) { $type = Get-Default "$c\$e" }
         $over = @("$user\$e") + $(if ($type) { "$user\$type", "$c\$type" })
         if ($over | ForEach-Object { Get-Default "$_\ShellEx\$thumb" } | Where-Object { $_ -and $_ -ne $id }) {
             "$e is still shown by another program. Turn its thumbnails off there if you want this one."
