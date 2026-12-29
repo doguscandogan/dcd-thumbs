@@ -1,5 +1,5 @@
 @echo off
-rem Needs Visual Studio 2022 (Desktop development with C++) and Rust. Pass "test" to build the test program too.
+rem Needs Visual Studio 2022 or newer (Desktop development with C++) and Rust. Pass "test" to build the test program too.
 setlocal
 cd /d "%~dp0"
 set "PATH=%PATH%;%ProgramFiles(x86)%\Microsoft Visual Studio\Installer"
@@ -14,7 +14,7 @@ cargo build --release --locked --target x86_64-pc-windows-msvc --target-dir ..\b
 popd
 set "LIBS=build\cargo\x86_64-pc-windows-msvc\release\dcd_render.lib ntdll.lib userenv.lib ws2_32.lib dbghelp.lib bcrypt.lib advapi32.lib"
 set "DLL=src\psd.cpp src\colour.cpp src\image.cpp src\documents.cpp src\launch.cpp"
-set "OPT=/nologo /std:c++17 /O2 /EHsc /W4 /MT /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /wd4996"
+set "OPT=/nologo /std:c++20 /O2 /EHsc /W4 /MT /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /wd4996"
 rc /nologo /dDLL /fo build\dll.res src\version.rc || exit /b 1
 rc /nologo /fo build\worker.res src\version.rc || exit /b 1
 cl %OPT% /LD src\main.cpp %DLL% /Fobuild\ /Febuild\DcdThumbs.dll /link /DEF:src\DcdThumbs.def /guard:cf build\dll.res || exit /b 1

@@ -54,7 +54,7 @@ The DLL reads the file Explorer hands it and returns a picture. It does not use 
 
 ## Build
 
-Needs Visual Studio 2022 with "Desktop development with C++", and Rust 1.89 or newer. The first build downloads the Rust libraries.
+Needs Visual Studio 2022 or newer with "Desktop development with C++", and Rust 1.89 or newer. The first build downloads the Rust libraries.
 
 ```bat
 build.cmd
