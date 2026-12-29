@@ -38,7 +38,7 @@ To remove it, double-click `Uninstall.cmd`. With `-Force`, the previous handlers
 
 - EPS, INDD and older AI files saved without a preview keep their normal icon, and so do EPS files with only a WMF or EPSI preview.
 - AI files saved without "Create PDF Compatible File" show the small preview Illustrator stores, or its notice page.
-- PDF and AI files are drawn by Windows' own PDF engine, which leaves out a few kinds of images (JPEG 2000 ones about once in 500 times), shows some CMYK colours duller than Adobe apps, draws the titles in about 1 in 200 PDFs with another font, and gets rare masks and blend modes wrong. A nearly blank page can get a checkerboard border at small sizes.
+- PDF and AI files are drawn by Windows' own PDF engine, which leaves out a few kinds of images (JPEG 2000 ones about once in 500 times), shows some CMYK colours duller than Adobe apps, draws the titles in about 1 in 200 PDFs with another font, and ignores some masks and blend modes, so a background can be too dark. A nearly blank page can get a checkerboard border at small sizes.
 - PDFs with a password keep their normal icon, and so do PDFs with AES-256 editing restrictions, which Windows' PDF engine does not open.
 - White artwork in EPS and older AI files is on white, as in the stored preview, so it can look blank.
 - Very large files (PDF, Sketch, KRA and ORA over 400 MB, SVG over 32 MB) and drawings that need more than 10 seconds or 2 GB of memory keep their normal icon, or come out incomplete. AI files show the stored preview then, if they have one.
