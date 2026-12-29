@@ -1,7 +1,7 @@
 #include <winver.h>
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION 1,0,0,0
-PRODUCTVERSION 1,0,0,0
+FILEVERSION 1,0,1,0
+PRODUCTVERSION 1,0,1,0
 #ifdef DLL
 FILETYPE VFT_DLL
 #else
@@ -14,7 +14,7 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "DCD"
       VALUE "FileDescription", "DCD Thumbs"
-      VALUE "FileVersion", "1.0.0"
+      VALUE "FileVersion", "1.0.1"
       VALUE "LegalCopyright", "MIT License"
 #ifdef DLL
       VALUE "OriginalFilename", "DcdThumbs.dll"
@@ -22,7 +22,7 @@ BEGIN
       VALUE "OriginalFilename", "DcdThumbsWorker.exe"
 #endif
       VALUE "ProductName", "DCD Thumbs"
-      VALUE "ProductVersion", "1.0.0"
+      VALUE "ProductVersion", "1.0.1"
     END
   END
   BLOCK "VarFileInfo"
