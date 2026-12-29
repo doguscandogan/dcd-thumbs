@@ -74,6 +74,11 @@ static Com<IStream> memory(const BYTE* d, size_t n) {
 static void pdf(const BYTE* d, size_t n, bool transparent, const Out& o) {
     using namespace winrt::Windows::Data::Pdf;
     using namespace winrt::Windows::Storage::Streams;
+    // The engine's threads disturb each other while they decode JPEG 2000: a picture is missing, or the engine hangs.
+    // On two logical processors that almost never happens. On one, the engine hangs now and then.
+    static const char jpx[] = "JPXDecode";
+    if (std::search(d, d + n, jpx, jpx + 9) != d + n)
+        SetProcessAffinityMask(GetCurrentProcess(), (DWORD_PTR)3 << (GetCurrentProcessorNumber() & ~1u));
     IRandomAccessStream ras{nullptr};
     check_hresult(CreateRandomAccessStreamOverStream(memory(d, n).get(), BSOS_DEFAULT,
                                                      winrt::guid_of<IRandomAccessStream>(), winrt::put_abi(ras)));

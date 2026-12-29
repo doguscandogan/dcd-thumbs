@@ -24,7 +24,8 @@ fn fonts() -> Arc<usvg::fontdb::Database> {
         let (name, lang) = f.families[0].clone();
         // To fontdb "Arial Black" (Arial-Black) is Arial with weight 900. Bold and italic have no name of their own.
         if let Some((base, style)) = f.post_script_name.split_once('-') {
-            if base == name.replace(' ', "") && !matches!(f.weight.0, 400 | 700) {
+            let style = style.trim_end_matches("Italic");
+            if base == name.replace(' ', "") && !matches!(style, "" | "Bold") {
                 f.families.push((format!("{name} {style}"), lang));
             }
         }
@@ -37,6 +38,10 @@ fn fonts() -> Arc<usvg::fontdb::Database> {
             if name == real && !found.faces().any(|f| f.families[0].0 == other) {
                 f.families.push((other.into(), lang));
             }
+        }
+        // CSS ignores the case of names, fontdb does not.
+        for (name, lang) in f.families.clone() {
+            f.families.push((name.to_lowercase(), lang));
         }
         db.push_face_info(f);
     }
@@ -162,14 +167,18 @@ pub unsafe extern "C" fn dcd_zip_preview(
 
 #[cfg(test)]
 mod tests {
+    use resvg::usvg::fontdb;
     #[test]
     fn font_names() {
         let db = super::fonts();
-        for name in ["Helvetica", "Courier", "system-ui", "Arial Black"] {
+        for name in ["Helvetica", "Courier", "system-ui", "Arial Black", "arial"] {
             assert!(
                 db.faces().any(|f| f.families.iter().any(|x| x.0 == name)),
                 "{name}"
             );
         }
+        // Browsers do not know this one.
+        let bold = |f: &fontdb::FaceInfo| f.families.iter().any(|x| x.0 == "Segoe UI Bold");
+        assert!(!db.faces().any(bold));
     }
 }

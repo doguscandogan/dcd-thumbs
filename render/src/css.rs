@@ -8,21 +8,25 @@ const MAX: usize = 48 << 20;
 pub fn simplify(mut s: String) -> String {
     s = s.replace("data:img/", "data:image/"); // written by some Photoshop versions
     if s.contains("var(") {
+        // CDATA has no entities, and values are written with them.
+        s = s
+            .split("<![CDATA[")
+            .enumerate()
+            .map(|(i, x)| match x.split_once("]]>") {
+                Some((c, rest)) if i > 0 => c.replace('&', "&amp;").replace('<', "&lt;") + rest,
+                _ => x.to_owned(),
+            })
+            .collect();
         let vars = definitions(&s);
         for _ in 0..8 {
             if !s.contains("var(") {
                 break;
             }
             s = calls(&s, "var", &|a| {
-                let (name, fallback) = match a.split_once(',') {
-                    Some((n, f)) => (n.trim(), Some(f.trim())),
-                    None => (a.trim(), None),
-                };
-                vars.get(name)
-                    .map(|v| v.as_str())
-                    .or(fallback)
-                    .or(Some("inherit")) // what CSS does with an unknown one
-                    .map(str::to_owned)
+                // An unknown one without a fallback is inherited, as in CSS.
+                let (name, fallback) = a.split_once(',').unwrap_or((a, "inherit"));
+                let v = vars.get(name.trim()).map_or(fallback.trim(), |v| v);
+                Some(v.to_owned())
             });
         }
     }
@@ -60,12 +64,6 @@ fn definitions(s: &str) -> HashMap<String, String> {
         })
         .collect::<String>()
         .replace("&quot;", "'");
-    // Values may end up inside an attribute, where its own kind of quote would end it. CDATA has no entities.
-    let quote = if s.contains("<![CDATA[") {
-        "'"
-    } else {
-        "&quot;"
-    };
     let (mut at, mut depth, mut plain) = (0, 0, false);
     while let Some(i) = s[at..].find("--") {
         let start = at + i;
@@ -98,7 +96,7 @@ fn definitions(s: &str) -> HashMap<String, String> {
                     .trim()
                     .trim_end_matches("!important")
                     .trim()
-                    .replace(['"', '\''], quote);
+                    .replace(['"', '\''], "&quot;"); // also safe inside an attribute
             }
         }
     }
@@ -193,11 +191,7 @@ fn parts(a: &str) -> Option<([&str; 3], Option<&str>)> {
         None => (a, None),
     };
     let v: Vec<&str> = c.split_whitespace().collect();
-    if v.len() == 3 {
-        Some(([v[0], v[1], v[2]], alpha))
-    } else {
-        None
-    }
+    Some((v.try_into().ok()?, alpha))
 }
 
 fn encode(v: f64) -> f64 {
@@ -216,16 +210,10 @@ fn decode(v: f64) -> f64 {
 }
 
 fn rgba(linear: [f64; 3], alpha: Option<&str>) -> Option<String> {
-    let v = linear.map(|x| (encode(x.clamp(0.0, 1.0)) * 255.0).round() as u8);
+    let [r, g, b] = linear.map(|x| (encode(x.clamp(0.0, 1.0)) * 255.0).round() as u8);
     Some(match alpha {
-        Some(a) => format!(
-            "rgba({},{},{},{})",
-            v[0],
-            v[1],
-            v[2],
-            number(a, 1.0)?.clamp(0.0, 1.0)
-        ),
-        None => format!("rgb({},{},{})", v[0], v[1], v[2]),
+        Some(a) => format!("rgba({r},{g},{b},{})", number(a, 1.0)?.clamp(0.0, 1.0)),
+        None => format!("rgb({r},{g},{b})"),
     })
 }
 
@@ -234,23 +222,18 @@ fn wide(f: &str, a: &str) -> Option<String> {
         let (space, rest) = a.trim().split_once(char::is_whitespace)?;
         let (c, alpha) = parts(rest)?;
         let v = [number(c[0], 1.0)?, number(c[1], 1.0)?, number(c[2], 1.0)?];
-        let l = match space {
+        let l = v.map(decode);
+        let linear = match space {
             "srgb-linear" => v,
-            "srgb" | "display-p3" => v.map(decode),
+            "srgb" => l,
+            "display-p3" => [
+                1.2249 * l[0] - 0.2249 * l[1],
+                -0.0420 * l[0] + 1.0420 * l[1],
+                -0.0196 * l[0] - 0.0786 * l[1] + 1.0982 * l[2],
+            ],
             _ => return None,
         };
-        return rgba(
-            if space == "display-p3" {
-                [
-                    1.2249 * l[0] - 0.2249 * l[1],
-                    -0.0420 * l[0] + 1.0420 * l[1],
-                    -0.0196 * l[0] - 0.0786 * l[1] + 1.0982 * l[2],
-                ]
-            } else {
-                l
-            },
-            alpha,
-        );
+        return rgba(linear, alpha);
     }
     let (c, alpha) = parts(a)?;
     let l = number(c[0], 1.0)?;
@@ -283,15 +266,19 @@ fn spaced(f: &str, a: &str) -> Option<String> {
         .filter(|x| !x.is_empty())
         .collect();
     let base = f.trim_end_matches('a');
-    let pc = if base == "hsl" && !v.get(1)?.ends_with('%') {
-        "%"
-    } else {
-        ""
+    let pc = |x: &str| {
+        if base == "hsl" && !x.ends_with('%') {
+            "%"
+        } else {
+            ""
+        }
     };
     match v[..] {
-        [x, y, z] => Some(format!("{base}({x},{y}{pc},{z}{pc})")),
+        [x, y, z] => Some(format!("{base}({x},{y}{},{z}{})", pc(y), pc(z))),
         [x, y, z, o] => Some(format!(
-            "{base}a({x},{y}{pc},{z}{pc},{})",
+            "{base}a({x},{y}{},{z}{},{})",
+            pc(y),
+            pc(z),
             number(o, 1.0)?.clamp(0.0, 1.0)
         )),
         _ => None,
@@ -313,6 +300,7 @@ mod tests {
         assert_eq!(t("rgb(1, 2, 3)"), "rgb(1,2,3)");
         assert_eq!(t("rgba(1, 2, 3, 50%)"), "rgba(1,2,3,0.5)");
         assert_eq!(t("hsl(240 100 50)"), "hsl(240,100%,50%)");
+        assert_eq!(t("hsl(240 100 50%)"), "hsl(240,100%,50%)");
         assert_eq!(t("hsl(240 100 50 / 50%)"), "hsla(240,100%,50%,0.5)");
         assert_eq!(t("oklch(0.628 0.2577 29.23)"), "rgb(255,0,0)");
         assert_eq!(t("color-mix(in srgb, #00f 58%, transparent)"), "#00f");
@@ -347,8 +335,9 @@ mod tests {
         }
         assert!(t("<style>:root{--f:\"A 3\",B}y{font-family:var(--f)}")
             .contains("family:&quot;A 3&quot;,B"));
-        assert!(t("<g style='--f:&#39;A&#39;;fill:var(--f)'/>")
-            .starts_with("<g style='--f:&#39;A&#39;;fill:"));
+        assert!(t("<g style='--f:&#39;A&#39;;fill:var(--f)'/>").ends_with(";fill:'/>"));
+        assert!(t("<![CDATA[:root{--f:'A 3'}a<b&c{f:var(--f)}]]><y/>")
+            .ends_with("}a&lt;b&amp;c{f:&quot;A 3&quot;}<y/>"));
         assert!(
             t("<style>:root{--f:'A',B}</style><y font-family='var(--f)'/>")
                 .contains("='&quot;A&quot;,B'")

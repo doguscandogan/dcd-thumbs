@@ -95,6 +95,7 @@ def special_psd_cases():
     yield 'not merged, preview.psd', flat_psd(3, 8, 3, red, version=bytes(5), preview=green), GREEN
     yield 'transparent.psd', flat_psd(3, 8, 4, b'\xff' * 3 * dots + bytes(dots), alpha=True, preview=white), None
     palette = b''.join(bytes([v]) * 256 for v in RED[:3])
+    yield 'wrong profile.psd', psd('cmyk', 8, 0, 0, 0, profile('rgb')), (*WANT['cmyk'], 255)
     yield 'indexed.psd', flat_psd(2, 8, 1, b'\7' * dots, palette=palette, clear=b'\0\6'), RED
     yield 'indexed transparent.psd', flat_psd(2, 8, 1, b'\7' * dots, palette=palette, clear=b'\0\7'), None
     yield 'bitmap.psd', flat_psd(0, 1, 1, b'\xff' * (dots // 8)), (0, 0, 0, 255)
@@ -156,6 +157,7 @@ def document_cases():
     yield 'dark.svg', svg(b'fill:none', b'<rect width="40" height="9"/>'), WHITE  # the middle shows what is behind it
     yield 'light.svg', svg(b'fill:none', b'<rect width="40" height="9" fill="#fff"/>'), (116, 116, 116, 255)
     yield 'linked file.svg', svg(b'fill:none', b'<image href="plain.svg" width="40" height="30"/>'), None
+    yield 'faint.svg', svg(b'opacity:.1'), (229, 229, 229, 255)
     yield 'empty.svg', svg(b'fill:none'), None
     yield 'bomb.svgz', gzip.compress(svg(fill, b' ' * (40 << 20))), None
 
@@ -165,6 +167,7 @@ def document_cases():
     yield 'page.ai', pdf(red_page, b'%Adobe Illustrator\n'), RED
     yield 'white logo.ai', pdf(b'1 g 80 30 40 40 re f', b'%Adobe Illustrator\n'), WHITE
     yield 'white logo.pdf', pdf(b'1 g 80 30 40 40 re f'), WHITE
+    yield 'white logo, gray dot.pdf', pdf(b'1 g 80 30 40 40 re f .5 g 100 60 .5 .5 re f'), WHITE
     yield 'white boxes.ai', pdf(b'1 g 20 20 160 60 re f 0 g 20 5 60 6 re f', b'%Adobe Illustrator\n'), WHITE
     yield 'stored preview.ai', pdf(red_page, b'%Adobe Illustrator\n' + xmp(GREEN).replace(b'\n', b'') + b'\n'), RED
 
@@ -211,8 +214,10 @@ def main():
                 im = Image.open(path).convert('RGBA')
                 got, corner = im.getpixel((im.width // 2, im.height // 2)), im.getpixel((1, 1))
             right = got == want if None in (got, want) else max(abs(a - b) for a, b in zip(got, want)) <= 4
-            if name in ('white logo.ai', 'white logo.pdf', 'white boxes.ai'):  # only a logo has to be on the checkerboard
+            if name in ('white logo.ai', 'white logo.pdf', 'white logo, gray dot.pdf', 'white boxes.ai'):  # only a logo has to be on the checkerboard
                 right = right and (corner[0] in (92, 116)) == name.startswith('white logo')
+            if name == 'plain.svg':
+                right = right and im.size == (256, 192)
             if not right:
                 bad += 1
                 print('wrong:', name, 'got', got, 'want', want)

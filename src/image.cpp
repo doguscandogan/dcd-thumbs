@@ -1,4 +1,4 @@
-// Bitmaps: size, scaling, and the background behind transparent artwork.
+// Bitmaps, and the background behind transparent artwork.
 #include "common.h"
 
 HBITMAP makeBitmap(int w, int h, BYTE** bits) {
@@ -26,7 +26,7 @@ Shades shades(const BYTE* bgra, size_t count) {
     s.empty = !seen;
     if (seen) {
         s.dark = (int)(dark * 100 / seen);
-        s.light = (int)(light * 100 / seen);
+        s.light = (int)((light * 100 + seen / 100) / seen);  // 99.99% counts as all
     }
     s.clear = (int)(clear * 100 / count);
     return s;

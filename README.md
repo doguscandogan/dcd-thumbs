@@ -66,7 +66,7 @@ build.cmd
 
 - `src/main.cpp`: the Explorer side
 - `src/psd.cpp`: PSD and PSB
-- `src/colour.cpp`, `src/image.cpp`: colour profiles, scaling and backgrounds
+- `src/colour.cpp`, `src/image.cpp`: colour profiles and backgrounds
 - `src/documents.cpp`: finds what to draw in the other formats
 - `src/launch.cpp`, `src/worker.cpp`: starts the helper program that draws it, and that program
 - `render/`: SVG drawing ([resvg](https://github.com/linebender/resvg)) and zip reading, in Rust

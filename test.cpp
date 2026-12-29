@@ -4,8 +4,6 @@
 #include <clocale>
 #include <cstdio>
 #include <string>
-#include <wrl/client.h>
-using Microsoft::WRL::ComPtr;
 // Every allocation ends right before an inaccessible page and is unmapped when freed, so overruns and use-after-free
 // crash at once.
 void* operator new(size_t n) {
