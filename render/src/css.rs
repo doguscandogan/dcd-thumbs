@@ -8,15 +8,6 @@ const MAX: usize = 48 << 20;
 pub fn simplify(mut s: String) -> String {
     s = s.replace("data:img/", "data:image/"); // written by some Photoshop versions
     if s.contains("var(") {
-        // CDATA has no entities, and values are written with them.
-        s = s
-            .split("<![CDATA[")
-            .enumerate()
-            .map(|(i, x)| match x.split_once("]]>") {
-                Some((c, rest)) if i > 0 => c.replace('&', "&amp;").replace('<', "&lt;") + rest,
-                _ => x.to_owned(),
-            })
-            .collect();
         let vars = definitions(&s);
         for _ in 0..8 {
             if !s.contains("var(") {
@@ -29,8 +20,17 @@ pub fn simplify(mut s: String) -> String {
                 Some(v.to_owned())
             });
         }
+        // CDATA has no entities.
+        s = s
+            .split_inclusive("]]>")
+            .map(|x| match x.split_once("<![CDATA[") {
+                Some((a, c)) => format!("{a}<![CDATA[{}", c.replace("&quot;", "'")),
+                None => x.to_owned(),
+            })
+            .collect();
     }
     s = s.replace("currentcolor", "currentColor");
+    s = s.replace("background:", "background-color:"); // matters on the <svg> element only
     s = calls(&s, "light-dark", &|a| {
         split_top(a).map(|(l, _)| l.trim().to_owned())
     });
@@ -306,6 +306,7 @@ mod tests {
         assert_eq!(t("color-mix(in srgb, #00f 58%, transparent)"), "#00f");
         assert_eq!(t("color-mix(in srgb, #00f 10%, white)"), "white");
         assert_eq!(t("currentcolor"), "currentColor");
+        assert_eq!(t("background:red"), "background-color:red");
         assert_eq!(t("stop-color(1 2 3)"), "stop-color(1 2 3)");
         assert_eq!(t("light-dark(rgb(1, 2, 3), #fff)"), "rgb(1,2,3)");
     }
@@ -337,7 +338,7 @@ mod tests {
             .contains("family:&quot;A 3&quot;,B"));
         assert!(t("<g style='--f:&#39;A&#39;;fill:var(--f)'/>").ends_with(";fill:'/>"));
         assert!(t("<![CDATA[:root{--f:'A 3'}a<b&c{f:var(--f)}]]><y/>")
-            .ends_with("}a&lt;b&amp;c{f:&quot;A 3&quot;}<y/>"));
+            .ends_with("}a<b&c{f:'A 3'}]]><y/>"));
         assert!(
             t("<style>:root{--f:'A',B}</style><y font-family='var(--f)'/>")
                 .contains("='&quot;A&quot;,B'")

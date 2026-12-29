@@ -48,6 +48,25 @@ fn fonts() -> Arc<usvg::fontdb::Database> {
     Arc::new(db)
 }
 
+extern "system" {
+    fn MultiByteToWideChar(page: u32, _: u32, s: *const u8, n: i32, out: *mut u16, max: i32)
+        -> i32;
+}
+
+/// Decodes text whose XML declaration names a Windows or ISO encoding, such as windows-1254.
+fn named(d: &[u8]) -> Option<String> {
+    let head = String::from_utf8_lossy(&d[..d.len().min(200)]).to_lowercase();
+    let page = |name: &str, base: u32| {
+        let (n, _) = head.split_once(name)?.1.split_once(['"', '\''])?;
+        Some(base + n.parse::<u16>().ok()? as u32)
+    };
+    let page = page("windows-", 0).or_else(|| page("iso-8859-", 28590))?;
+    let mut w = vec![0; d.len()];
+    let len = d.len() as i32;
+    let n = unsafe { MultiByteToWideChar(page, 0, d.as_ptr(), len, w.as_mut_ptr(), len) };
+    (n > 0).then(|| String::from_utf16_lossy(&w[..n as usize]))
+}
+
 /// Unpacks SVGZ (up to 32 MB) and turns UTF-16 and old single-byte encodings into UTF-8.
 fn text(data: &[u8]) -> Option<String> {
     const MAX: u64 = 32 << 20;
@@ -74,7 +93,7 @@ fn text(data: &[u8]) -> Option<String> {
     } else {
         match std::str::from_utf8(d) {
             Ok(s) => s.trim_start_matches('\u{feff}').to_owned(),
-            Err(_) => d.iter().map(|&b| b as char).collect(), // Latin-1
+            Err(_) => named(d).unwrap_or_else(|| d.iter().map(|&b| b as char).collect()), // Latin-1
         }
     })
 }
@@ -91,12 +110,23 @@ fn svg(data: &[u8], cx: u32) -> Option<(u32, u32, Vec<u8>)> {
         font: &font,
     };
     let tree = usvg::Tree::from_str(&source, &usvg::Options::default(), &resolvers).ok()?;
-    let (w, h) = (tree.size().width(), tree.size().height());
+    let mut area = tree.size().to_non_zero_rect(0.0, 0.0);
+    // Without any size usvg shows everything from 0,0 to the end of the drawing. That may be mostly empty.
+    let bare = !source.contains("viewBox")
+        && usvg::roxmltree::Document::parse(&source).is_ok_and(|x| {
+            let svg = x.root_element();
+            svg.attribute("width").or(svg.attribute("height")).is_none()
+        });
+    if bare {
+        area = tree.root().abs_layer_bounding_box()?;
+    }
+    let (w, h) = (area.width(), area.height());
     let scale = cx as f32 / w.max(h);
     let tw = ((w * scale).round() as u32).clamp(1, cx);
     let th = ((h * scale).round() as u32).clamp(1, cx);
     let mut px = tiny_skia::Pixmap::new(tw, th)?;
-    let t = tiny_skia::Transform::from_scale(tw as f32 / w, th as f32 / h);
+    let t = tiny_skia::Transform::from_scale(tw as f32 / w, th as f32 / h)
+        .pre_translate(-area.x(), -area.y());
     resvg::render(&tree, t, &mut px.as_mut());
     Some((tw, th, px.take()))
 }
@@ -180,5 +210,22 @@ mod tests {
         // Browsers do not know this one.
         let bold = |f: &fontdb::FaceInfo| f.families.iter().any(|x| x.0 == "Segoe UI Bold");
         assert!(!db.faces().any(bold));
+        // Weight 400 to fontdb, and not on every PC.
+        let mut light = db
+            .faces()
+            .filter(|f| f.post_script_name.starts_with("Candara-Light"));
+        assert!(light.all(|f| f.families.iter().any(|x| x.0 == "Candara Light")));
+    }
+    #[test]
+    fn encodings() {
+        let t = |encoding: &str| {
+            let head = format!("<?xml version='1.0' encoding='{encoding}'?>");
+            let s = super::text(&[head.as_bytes(), b"\xf0\xfe\xfd"].concat()).unwrap();
+            s[head.len()..].to_owned()
+        };
+        assert_eq!(t("windows-1254"), "ğşı");
+        assert_eq!(t("ISO-8859-9"), "ğşı");
+        assert_eq!(t("windows-9999"), "ðþý");
+        assert_eq!(t(""), "ðþý");
     }
 }

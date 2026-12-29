@@ -157,6 +157,8 @@ def document_cases():
     yield 'dark.svg', svg(b'fill:none', b'<rect width="40" height="9"/>'), WHITE  # the middle shows what is behind it
     yield 'light.svg', svg(b'fill:none', b'<rect width="40" height="9" fill="#fff"/>'), (116, 116, 116, 255)
     yield 'linked file.svg', svg(b'fill:none', b'<image href="plain.svg" width="40" height="30"/>'), None
+    yield 'background.svg', b'<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30" style="background: #c8281e"><path d="M0 0h9v9"/></svg>', RED
+    yield 'no size.svg', b'<svg xmlns="http://www.w3.org/2000/svg"><rect x="900" y="-90" width="40" height="30" fill="#c8281e"/></svg>', RED
     yield 'faint.svg', svg(b'opacity:.1'), (229, 229, 229, 255)
     yield 'empty.svg', svg(b'fill:none'), None
     yield 'bomb.svgz', gzip.compress(svg(fill, b' ' * (40 << 20))), None
