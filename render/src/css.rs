@@ -7,9 +7,7 @@ const MAX: usize = 48 << 20;
 
 pub fn simplify(mut s: String) -> String {
     s = s.replace("data:img/", "data:image/"); // written by some Photoshop versions
-    for d in '0'..='9' {
-        s = s.replace(&format!("{d} \""), &format!("{d}\"")); // x="1 " is no number to usvg
-    }
+    s = numbers(&s);
     if s.contains("var(") {
         let vars = definitions(&s);
         for _ in 0..8 {
@@ -53,6 +51,22 @@ pub fn simplify(mut s: String) -> String {
         s = calls(&s, f, &|a| spaced(f, a));
     }
     s
+}
+
+/// Takes the space out of x="1 ", which is no number to usvg.
+fn numbers(s: &str) -> String {
+    let (mut out, mut value) = (String::with_capacity(s.len()), false);
+    for x in s.split_inclusive('"') {
+        let number = x.trim_end_matches([' ', '"']);
+        if value && x.ends_with(" \"") && number.parse::<f32>().is_ok() {
+            out += number;
+            out.push('"');
+        } else {
+            out += x;
+        }
+        value = x.ends_with("=\"");
+    }
+    out
 }
 
 fn definitions(s: &str) -> HashMap<String, String> {
@@ -299,7 +313,8 @@ mod tests {
         assert_eq!(t("fill:color(display-p3 1 1 1)"), "fill:rgb(255,255,255)");
         assert_eq!(t("color(display-p3 0.5 0.3 0.2)"), "rgb(136,73,45)");
         assert_eq!(t("data:img/png"), "data:image/png");
-        assert_eq!(t("cx=\"12 \""), "cx=\"12\"");
+        assert_eq!(t("cx=\"12 \" r=\"1\""), "cx=\"12\" r=\"1\"");
+        assert_eq!(t("<!ENTITY st0 \"a\">"), "<!ENTITY st0 \"a\">");
         assert_eq!(t("rgb(255 0 0 / 50%)"), "rgba(255,0,0,0.5)");
         assert_eq!(t("rgb(1, 2, 3)"), "rgb(1,2,3)");
         assert_eq!(t("rgba(1, 2, 3, 50%)"), "rgba(1,2,3,0.5)");

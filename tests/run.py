@@ -180,7 +180,8 @@ def document_cases():
     yield 'notice.ai', pdf(red_page, b'%Adobe Illustrator <x:xmpmeta>' + notice), GREEN
     yield 'placed notice.pdf', pdf(red_page, b'%' + b' ' * 5000 + b'<x:xmpmeta>' + notice), RED
     yield 'broken.ai', pdf(red_page, b'%Adobe Illustrator\n' + xmp(GREEN).replace(b'\n', b'') + b'\n')[:-200], GREEN
-    yield 'placed picture.pdf', pdf(red_page, xmp(GREEN).replace(b'\n', b'') + b'\n')[:-200], None
+    placed = b'%' + b' ' * 5000 + b'Adobe Illustrator' + xmp(GREEN).replace(b'\n', b'') + b'\n'
+    yield 'placed picture.pdf', pdf(red_page, placed)[:-200], None
 
     yield 'preview.eps', b'%!PS-Adobe-3.1 EPSF-3.0\n' + xmp(RED), RED
     yield 'two previews.eps', b'%!PS-Adobe-3.1 EPSF-3.0\n' + xmp(GREEN) + xmp(RED, size=(128, 96)), RED

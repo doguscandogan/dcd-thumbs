@@ -38,7 +38,7 @@ HBITMAP inWorker(char kind, u64 size, const std::function<void(BYTE*)>& fill, in
     lim.BasicLimitInformation.LimitFlags =
         JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
     lim.BasicLimitInformation.ActiveProcessLimit = 1;
-    lim.ProcessMemoryLimit = (SIZE_T)1536 << 20;
+    lim.ProcessMemoryLimit = (SIZE_T)2 << 30;
     if (!job || !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &lim, sizeof lim)) throw Bad();
 
     wchar_t exe[MAX_PATH], args[128];

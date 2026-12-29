@@ -153,11 +153,11 @@ HBITMAP documentThumbnail(Reader& r, int cx) {
         findXmp(r, found, starts(indd, 8));
         return previewThumbnail(found, cx);
     }
-    if (has("%PDF-", 1024) && !has("<svg", 1024)) {
+    if (has("%PDF-", 1028) && !has("<svg", 1024)) {
         // The file's own metadata is near the start. Placed pictures have some too.
         bool notice = has("<x:xmpmeta", 4096) && has("<dc:format>application/vnd.adobe.illustrator", n) &&
                       !has("<dc:format>application/pdf", n);
-        return pdfThumbnail(r, has("Adobe Illustrator", n), notice, cx);
+        return pdfThumbnail(r, has("Adobe Illustrator", 4096), notice, cx);
     }
     return wholeFile(r, 'S', 32u << 20, cx);
 }
