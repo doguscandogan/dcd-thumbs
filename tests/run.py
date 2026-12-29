@@ -173,8 +173,10 @@ def document_cases():
     yield 'white boxes.ai', pdf(b'1 g 20 20 160 60 re f 0 g 20 5 60 6 re f', b'%Adobe Illustrator\n'), WHITE
     yield 'stored preview.ai', pdf(red_page, b'%Adobe Illustrator\n' + xmp(GREEN).replace(b'\n', b'') + b'\n'), RED
 
-    notice = b'%Adobe Illustrator application/vnd.adobe.illustrator\n'  # saved without PDF content
-    yield 'notice.ai', pdf(red_page, notice + (xmp(GREEN) + xmp(RED, size=(128, 96))).replace(b'\n', b'') + b'\n'), GREEN
+    previews = (xmp(GREEN) + xmp(RED, size=(128, 96))).replace(b'\n', b'')
+    notice = previews + b' ' * 5000 + b'<dc:format>application/vnd.adobe.illustrator\n'  # saved without PDF content
+    yield 'notice.ai', pdf(red_page, b'%Adobe Illustrator <x:xmpmeta>' + notice), GREEN
+    yield 'placed notice.pdf', pdf(red_page, b'%' + b' ' * 5000 + b'<x:xmpmeta>' + notice), RED
     yield 'broken.ai', pdf(red_page, b'%Adobe Illustrator\n' + xmp(GREEN).replace(b'\n', b'') + b'\n')[:-200], GREEN
     yield 'placed picture.pdf', pdf(red_page, xmp(GREEN).replace(b'\n', b'') + b'\n')[:-200], None
 

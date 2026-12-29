@@ -2,9 +2,11 @@
 mod css;
 
 use resvg::{tiny_skia, usvg};
+use std::collections::HashMap;
 use std::io::{Cursor, Read};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
+use usvg::roxmltree::Document;
 
 /// Hands memory to the caller. It is never freed: the program draws one picture and exits.
 unsafe fn give(v: Vec<u8>, out: *mut *mut u8, len: *mut usize) {
@@ -98,8 +100,45 @@ fn text(data: &[u8]) -> Option<String> {
     })
 }
 
+/// After Effects exports place their shapes only by animation. This puts them where it ends.
+fn placed(s: String) -> String {
+    let (true, Ok(doc)) = (s.contains("<animate"), Document::parse(&s)) else {
+        return s;
+    };
+    let mut ends: HashMap<&str, (String, String)> = HashMap::new();
+    for a in doc.descendants() {
+        let get = |name| a.attribute(name).unwrap_or("");
+        let id = a.attribute(("http://www.w3.org/1999/xlink", "href"));
+        let id = id.unwrap_or("");
+        if a.tag_name().name() == "animateMotion" {
+            let point = get("path").trim().rsplit([' ', 'C', 'M']).next();
+            ends.entry(id).or_default().0 = format!("translate({})", point.unwrap_or("0"));
+        } else if get("additive") == "sum" {
+            ends.entry(id).or_default().1 += &format!(" {}({})", get("type"), get("to"));
+        }
+    }
+    let (mut out, mut at) = (String::new(), 0);
+    for n in doc.descendants() {
+        let id = format!("#{}", n.attribute("id").unwrap_or(""));
+        let Some((motion, rest)) = ends.get(id.as_str()) else {
+            continue;
+        };
+        let old = n.attribute("transform").unwrap_or("");
+        let tag = n.range().start;
+        let name = s[tag..]
+            .find([' ', '\t', '\r', '\n', '/', '>'])
+            .unwrap_or(0);
+        let range = n.attribute_node("transform").map(|a| a.range());
+        let range = range.unwrap_or(tag + name..tag + name);
+        out += &s[at..range.start];
+        out += &format!(" transform=\"{motion}{old}{rest}\"");
+        at = range.end;
+    }
+    out + &s[at..]
+}
+
 fn svg(data: &[u8], cx: u32) -> Option<(u32, u32, Vec<u8>)> {
-    let source = css::simplify(text(data)?);
+    let source = css::simplify(placed(text(data)?));
     let font = usvg::FontdbResolver::new(fonts);
     let resolvers = usvg::Resolvers {
         image_href: usvg::ImageHrefResolver {
@@ -113,7 +152,7 @@ fn svg(data: &[u8], cx: u32) -> Option<(u32, u32, Vec<u8>)> {
     let mut area = tree.size().to_non_zero_rect(0.0, 0.0);
     // Without any size usvg shows everything from 0,0 to the end of the drawing. That may be mostly empty.
     let bare = !source.contains("viewBox")
-        && usvg::roxmltree::Document::parse(&source).is_ok_and(|x| {
+        && Document::parse(&source).is_ok_and(|x| {
             let svg = x.root_element();
             svg.attribute("width").or(svg.attribute("height")).is_none()
         });
@@ -215,6 +254,19 @@ mod tests {
             .faces()
             .filter(|f| f.post_script_name.starts_with("Candara-Light"));
         assert!(light.all(|f| f.families.iter().any(|x| x.0 == "Candara Light")));
+    }
+    #[test]
+    fn animated() {
+        let t = |s: &str| {
+            super::placed(s.replace("href", "xmlns:x='http://www.w3.org/1999/xlink' x:href"))
+        };
+        let a = "<animateMotion href='#a' path='M1 2 C1,2 3,4 5,6 '/><animateTransform href='#a' additive='sum' type='scale' to='7'/>";
+        assert!(t(&format!("<svg>{a}<g id='a'/></svg>"))
+            .ends_with("<g transform=\"translate(5,6) scale(7)\" id='a'/></svg>"));
+        assert!(
+            t(&format!("<svg>{a}<g id='a' transform='rotate(8)'/></svg>"))
+                .ends_with("<g id='a'  transform=\"translate(5,6)rotate(8) scale(7)\"/></svg>")
+        );
     }
     #[test]
     fn encodings() {

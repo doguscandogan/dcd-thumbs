@@ -36,18 +36,18 @@ To remove it, double-click `Uninstall.cmd`. With `-Force`, the previous handlers
 
 ## Limits
 
-- EPS, INDD and older AI files saved without a preview keep their normal icon, and so do EPS files with only a WMF preview.
+- EPS, INDD and older AI files saved without a preview keep their normal icon, and so do EPS files with only a WMF or EPSI preview.
 - AI files saved without "Create PDF Compatible File" show the small preview Illustrator stores, or its notice page.
-- PDF and AI files are drawn by Windows' own PDF engine, which leaves out a few kinds of images (JPEG 2000 ones about once in 500 times) and shows some CMYK colours duller than Adobe apps. A nearly blank page can get a checkerboard border at small sizes.
+- PDF and AI files are drawn by Windows' own PDF engine, which leaves out a few kinds of images (JPEG 2000 ones about once in 500 times) shows some CMYK colours duller than Adobe apps, and gets rare masks and blend modes wrong. A nearly blank page can get a checkerboard border at small sizes.
 - PDFs with a password keep their normal icon, and so do PDFs with AES-256 editing restrictions, which Windows' PDF engine does not open.
 - White artwork in EPS and older AI files is on white, as in the stored preview, so it can look blank.
 - Very large files (PDF, Sketch, KRA and ORA over 400 MB, SVG over 32 MB) and drawings that need more than 10 seconds or 1.5 GB of memory keep their normal icon. AI files show the stored preview then, if they have one.
-- PSDs saved without "Maximize Compatibility" have no full image inside, so they show the small preview, or nothing.
-- In SVG, animation and CSS that depends on the page (media queries, positions set in CSS) are ignored. Mixed and calculated colours are approximate, and a few fonts, such as Arial Narrow, are replaced.
+- PSDs saved without "Maximize Compatibility" have no full image inside, so they show the small preview, or nothing. So do the rare PSDs whose full image is ZIP-compressed.
+- An animated SVG shows a still, and shapes that never appear together can overlap in it. CSS that depends on the page (media queries, positions set in CSS) is ignored. Mixed and calculated colours are approximate, and a few fonts, such as Arial Narrow, are replaced.
 - HTML inside an SVG is not drawn. So angular gradients from Figma are missing, and some draw.io files show the line "Viewer does not support full SVG 1.1". Text is wrong in old Asian encodings, such as Shift_JIS.
 - Lab, multichannel, duotone and 32-bit PSDs use the small preview Photoshop stores in the file.
 - Inside a OneDrive folder, Windows asks OneDrive for the thumbnail instead of this program. OneDrive handles PSD, PDF and SVG, but EPS, Sketch and older AI files stay without one there. Copies outside OneDrive work.
-- Krita files in an HDR colour space look gray, because the colour profile of the picture inside is not used.
+- KRA and ORA files show the picture stored inside. A few hold one that does not match the canvas, and Krita files in an HDR colour space look gray.
 - A completely transparent file, such as an empty Krita template, keeps its normal icon.
 - INDD has been tested with only two real files that have a preview (InDesign CS2 and CS6). About 1 in 400 may keep its normal icon because of how the preview is stored. Reports are welcome.
 

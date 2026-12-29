@@ -137,7 +137,7 @@ static HBITMAP pdfThumbnail(Reader& r, bool illustrator, bool noticeOnly, int cx
 
 HBITMAP documentThumbnail(Reader& r, int cx) {
     static const BYTE indd[8] = {0x06, 0x06, 0xED, 0xF5, 0xD8, 0x1D, 0x46, 0xE5};
-    BYTE h[4096] = {};
+    BYTE h[64 << 10] = {};
     size_t n = (size_t)std::min<u64>(sizeof h, r.size());
     r.read(h, n);
     auto starts = [&](const void* m, size_t k) { return n >= k && !memcmp(h, m, k); };
@@ -153,7 +153,11 @@ HBITMAP documentThumbnail(Reader& r, int cx) {
         findXmp(r, found, starts(indd, 8));
         return previewThumbnail(found, cx);
     }
-    if (has("%PDF-", 1024) && !has("<svg", 1024))
-        return pdfThumbnail(r, has("Adobe Illustrator", n), has("application/vnd.adobe.illustrator", n), cx);
+    if (has("%PDF-", 1024) && !has("<svg", 1024)) {
+        // The file's own metadata is near the start. Placed pictures have some too.
+        bool notice = has("<x:xmpmeta", 4096) && has("<dc:format>application/vnd.adobe.illustrator", n) &&
+                      !has("<dc:format>application/pdf", n);
+        return pdfThumbnail(r, has("Adobe Illustrator", n), notice, cx);
+    }
     return wholeFile(r, 'S', 32u << 20, cx);
 }

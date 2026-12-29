@@ -7,6 +7,9 @@ const MAX: usize = 48 << 20;
 
 pub fn simplify(mut s: String) -> String {
     s = s.replace("data:img/", "data:image/"); // written by some Photoshop versions
+    for d in '0'..='9' {
+        s = s.replace(&format!("{d} \""), &format!("{d}\"")); // x="1 " is no number to usvg
+    }
     if s.contains("var(") {
         let vars = definitions(&s);
         for _ in 0..8 {
@@ -296,6 +299,7 @@ mod tests {
         assert_eq!(t("fill:color(display-p3 1 1 1)"), "fill:rgb(255,255,255)");
         assert_eq!(t("color(display-p3 0.5 0.3 0.2)"), "rgb(136,73,45)");
         assert_eq!(t("data:img/png"), "data:image/png");
+        assert_eq!(t("cx=\"12 \""), "cx=\"12\"");
         assert_eq!(t("rgb(255 0 0 / 50%)"), "rgba(255,0,0,0.5)");
         assert_eq!(t("rgb(1, 2, 3)"), "rgb(1,2,3)");
         assert_eq!(t("rgba(1, 2, 3, 50%)"), "rgba(1,2,3,0.5)");
