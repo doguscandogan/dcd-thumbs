@@ -60,7 +60,7 @@ Needs Visual Studio 2022 with "Desktop development with C++", and Rust 1.89 or n
 build.cmd
 ```
 
-`build.cmd test` also builds `build\test.exe`, which draws the files you give it and then feeds the decoders damaged copies: `build\test.exe <output folder> <seconds> <files>`. `python tests\run.py` then checks the colours of 80 kinds of PSD and PSB.
+`build.cmd test` also builds `build\test.exe`, which draws the files you give it and then feeds the decoders damaged copies: `build\test.exe <output folder> <seconds> <files>`. `python tests\run.py` then draws a small file of every supported kind and checks the colours. GitHub runs all of this, and an install and uninstall, for every change.
 
 - `src/main.cpp`: the Explorer side
 - `src/psd.cpp`: PSD and PSB

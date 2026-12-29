@@ -52,7 +52,7 @@ static void findXmp(Reader& r, std::vector<Preview>& found, bool inBlocks = fals
         UINT v = 0;
         int bits = 0;
         bool entity = false;
-        for (u64 left = std::min<u64>(end - r.pos(), 4u << 20); left; left--) {
+        for (u64 stop = std::min<u64>(end, r.pos() + (4u << 20)); r.pos() < stop;) {
             BYTE c = (BYTE)r.be(1);
             int x;
             if (c == '<') break;

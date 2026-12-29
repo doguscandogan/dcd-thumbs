@@ -95,7 +95,7 @@ int wmain(int n, wchar_t** v) {
                 png(b, std::wstring(v[1]) + L"\\" + std::to_wstring(k - 2) + (cx == 256 ? L".png" : L"-1024.png"));
                 DeleteObject(b);
             }
-            if (cx == 256 && z.cbSize.QuadPart < 400000) {
+            if (cx == 256 && z.cbSize.QuadPart && z.cbSize.QuadPart < 400000) {
                 std::vector<BYTE> d((size_t)z.cbSize.QuadPart);
                 ULONG g;
                 LARGE_INTEGER o = {};
