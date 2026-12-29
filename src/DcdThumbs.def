@@ -1,0 +1,4 @@
+LIBRARY DcdThumbs
+EXPORTS
+  DllGetClassObject PRIVATE
+  DllCanUnloadNow PRIVATE

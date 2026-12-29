@@ -1,0 +1,300 @@
+//! Rewrites modern CSS that usvg does not know into what it does: custom properties, light-dark(), wide-gamut and
+//! space-separated colours. Works on the text, so it is approximate: the last definition on the
+//! root element wins, and those for a theme class or a media query count only when there is no other.
+use std::collections::HashMap;
+
+const MAX: usize = 48 << 20;
+
+pub fn simplify(mut s: String) -> String {
+    if s.contains("data:img/") {
+        s = s.replace("data:img/", "data:image/");
+    } // written by some Photoshop versions
+    if s.contains("var(") {
+        let vars = definitions(&s);
+        for _ in 0..8 {
+            if !s.contains("var(") {
+                break;
+            }
+            s = calls(&s, "var", &|a| {
+                let (name, fallback) = match a.split_once(',') {
+                    Some((n, f)) => (n.trim(), Some(f.trim())),
+                    None => (a.trim(), None),
+                };
+                vars.get(name)
+                    .map(|v| v.as_str())
+                    .or(fallback)
+                    .map(str::to_owned)
+            });
+        }
+    }
+    if s.contains("light-dark(") {
+        s = calls(&s, "light-dark", &|a| {
+            split_top(a).map(|(l, _)| l.trim().to_owned())
+        });
+    }
+    for f in ["color", "oklch", "oklab"] {
+        if s.contains(f) {
+            s = calls(&s, f, &|a| wide(f, a));
+        }
+    }
+    for f in ["rgb", "rgba", "hsl", "hsla"] {
+        if s.contains(f) {
+            s = calls(&s, f, &|a| spaced(f, a));
+        }
+    }
+    s
+}
+
+fn definitions(s: &str) -> HashMap<String, String> {
+    let mut m: HashMap<String, String> = HashMap::new();
+    let (mut at, mut plain) = (0, false);
+    while let Some(i) = s[at..].find("--") {
+        let start = at + i;
+        if let Some(b) = s[at..start].rfind('{') {
+            plain = on_root(&s.as_bytes()[..at + b]);
+        }
+        let name_len = s[start..]
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_')
+            .count();
+        at = start + name_len;
+        let rest = s[at..].trim_start();
+        if name_len > 2 && rest.starts_with(':') {
+            let v = &rest[1..];
+            let end = v.find([';', '}', '"', '<']).unwrap_or(v.len());
+            let e = m.entry(s[start..at].to_owned()).or_default();
+            if plain || e.is_empty() {
+                *e = v[..end]
+                    .trim()
+                    .trim_end_matches("!important")
+                    .trim()
+                    .to_owned();
+            }
+        }
+    }
+    m
+}
+
+/// Whether the rule whose `{` follows `before` is for the root element, outside any @media block.
+fn on_root(before: &[u8]) -> bool {
+    let from = before.len().saturating_sub(300);
+    let start = before[from..]
+        .iter()
+        .rposition(|b| b"{}>;/[".contains(b))
+        .map_or(from, |i| from + i + 1);
+    if start > 0 && before[start - 1] == b'{' {
+        return false;
+    }
+    String::from_utf8_lossy(&before[start..])
+        .split(',')
+        .all(|x| matches!(x.trim(), ":root" | "svg" | "html" | "*"))
+}
+
+/// Splits at the first comma outside parentheses.
+fn split_top(a: &str) -> Option<(&str, &str)> {
+    let mut depth = 0;
+    for (i, c) in a.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ',' if depth == 0 => return Some((&a[..i], &a[i + 1..])),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Replaces every `name(...)` for which `f` returns something.
+fn calls(s: &str, name: &str, f: &dyn Fn(&str) -> Option<String>) -> String {
+    let open = format!("{name}(");
+    let mut out = String::with_capacity(s.len());
+    let mut at = 0;
+    while let Some(i) = s[at..].find(&open) {
+        let start = at + i;
+        let args = start + open.len();
+        let word = s[..start]
+            .bytes()
+            .next_back()
+            .is_some_and(|b| b.is_ascii_alphanumeric() || b == b'-');
+        // Arguments are short; not looking far keeps this linear.
+        let mut depth = 1;
+        let end = s.as_bytes()[args..].iter().take(4096).position(|b| {
+            match b {
+                b'(' => depth += 1,
+                b')' => depth -= 1,
+                _ => {}
+            }
+            depth == 0
+        });
+        let new = match end {
+            Some(e) if !word => f(&s[args..args + e]).map(|n| (n, args + e + 1)),
+            _ => None,
+        };
+        match new {
+            Some((n, next)) => {
+                out.push_str(&s[at..start]);
+                out.push_str(&n);
+                at = next;
+            }
+            None => {
+                out.push_str(&s[at..args]);
+                at = args;
+            }
+        }
+        if out.len() > MAX {
+            return s.to_owned();
+        }
+    }
+    out.push_str(&s[at..]);
+    out
+}
+
+fn number(t: &str, percent_of: f64) -> Option<f64> {
+    if t == "none" {
+        return Some(0.0);
+    }
+    match t.strip_suffix('%') {
+        Some(p) => p.parse::<f64>().ok().map(|v| v / 100.0 * percent_of),
+        None => t.trim_end_matches("deg").parse().ok(),
+    }
+}
+
+/// "a b c / d" to its parts.
+fn parts(a: &str) -> Option<([&str; 3], Option<&str>)> {
+    let (c, alpha) = match a.split_once('/') {
+        Some((c, x)) => (c, Some(x.trim())),
+        None => (a, None),
+    };
+    let v: Vec<&str> = c.split_whitespace().collect();
+    if v.len() == 3 {
+        Some(([v[0], v[1], v[2]], alpha))
+    } else {
+        None
+    }
+}
+
+fn encode(v: f64) -> f64 {
+    if v <= 0.0031308 {
+        v * 12.92
+    } else {
+        1.055 * v.powf(1.0 / 2.4) - 0.055
+    }
+}
+fn decode(v: f64) -> f64 {
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn rgba(linear: [f64; 3], alpha: Option<&str>) -> Option<String> {
+    let v = linear.map(|x| (encode(x.clamp(0.0, 1.0)) * 255.0).round() as u8);
+    Some(match alpha {
+        Some(a) => format!(
+            "rgba({},{},{},{})",
+            v[0],
+            v[1],
+            v[2],
+            number(a, 1.0)?.clamp(0.0, 1.0)
+        ),
+        None => format!("rgb({},{},{})", v[0], v[1], v[2]),
+    })
+}
+
+fn wide(f: &str, a: &str) -> Option<String> {
+    if f == "color" {
+        let (space, rest) = a.trim().split_once(char::is_whitespace)?;
+        let (c, alpha) = parts(rest)?;
+        let v = [number(c[0], 1.0)?, number(c[1], 1.0)?, number(c[2], 1.0)?];
+        let l = match space {
+            "srgb-linear" => v,
+            "srgb" | "display-p3" => v.map(decode),
+            _ => return None,
+        };
+        return rgba(
+            if space == "display-p3" {
+                [
+                    1.2249 * l[0] - 0.2249 * l[1],
+                    -0.0420 * l[0] + 1.0420 * l[1],
+                    -0.0196 * l[0] - 0.0786 * l[1] + 1.0982 * l[2],
+                ]
+            } else {
+                l
+            },
+            alpha,
+        );
+    }
+    let (c, alpha) = parts(a)?;
+    let l = number(c[0], 1.0)?;
+    let (x, y) = if f == "oklch" {
+        let (r, h) = (number(c[1], 0.4)?, number(c[2], 360.0)?.to_radians());
+        (r * h.cos(), r * h.sin())
+    } else {
+        (number(c[1], 0.4)?, number(c[2], 0.4)?)
+    };
+    let q = [
+        l + 0.3963377774 * x + 0.2158037573 * y,
+        l - 0.1055613458 * x - 0.0638541728 * y,
+        l - 0.0894841775 * x - 1.2914855480 * y,
+    ]
+    .map(|v| v * v * v);
+    rgba(
+        [
+            4.0767416621 * q[0] - 3.3077115913 * q[1] + 0.2309699292 * q[2],
+            -1.2684380046 * q[0] + 2.6097574011 * q[1] - 0.3413193965 * q[2],
+            -0.0041960863 * q[0] - 0.7034186147 * q[1] + 1.7076147010 * q[2],
+        ],
+        alpha,
+    )
+}
+
+/// rgb(1 2 3 / 50%) to rgba(1,2,3,0.5). Leaves the comma form alone.
+fn spaced(f: &str, a: &str) -> Option<String> {
+    if a.contains(',') {
+        return None;
+    }
+    let (c, alpha) = parts(a)?;
+    let base = f.trim_end_matches('a');
+    Some(match alpha {
+        Some(x) => format!(
+            "{base}a({},{},{},{})",
+            c[0],
+            c[1],
+            c[2],
+            number(x, 1.0)?.clamp(0.0, 1.0)
+        ),
+        None => format!("{base}({},{},{})", c[0], c[1], c[2]),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::simplify;
+    fn t(a: &str) -> String {
+        simplify(a.to_owned())
+    }
+    #[test]
+    fn colours() {
+        assert_eq!(t("fill:color(display-p3 1 1 1)"), "fill:rgb(255,255,255)");
+        assert_eq!(t("rgb(255 0 0 / 50%)"), "rgba(255,0,0,0.5)");
+        assert_eq!(t("rgb(1, 2, 3)"), "rgb(1, 2, 3)");
+        assert_eq!(t("oklch(0.628 0.2577 29.23)"), "rgb(255,0,0)");
+        assert_eq!(t("stop-color(1 2 3)"), "stop-color(1 2 3)");
+        assert_eq!(t("light-dark(rgb(1, 2, 3), #fff)"), "rgb(1, 2, 3)");
+    }
+    #[test]
+    fn variables() {
+        assert_eq!(t(":root{--a: var(--b);--b:#123}x{fill:var(--a)}y{fill:var(--c, red)}z{fill:var(--d)}"), ":root{--a: #123;--b:#123}x{fill:#123}y{fill:red}z{fill:var(--d)}");
+        assert!(t(
+            "<style>:root,svg{--a:#111}@media x{:root{--a:#222}}.dark{--a:#333}y{fill:var(--a)}"
+        )
+        .contains("fill:#111"));
+        assert!(
+            t("<style>:root{--a:#111}/* x */ :root{--a:#222}[t=d]{--a:#333}y{fill:var(--a)}")
+                .contains("fill:#222")
+        );
+        assert!(t("--a:var(--a)var(--a);x:var(--a)").len() < 100_000);
+        assert_eq!(t("çvar(--ğ"), "çvar(--ğ");
+    }
+}

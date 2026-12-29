@@ -1,0 +1,32 @@
+#include <winver.h>
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION 1,0,0,0
+PRODUCTVERSION 1,0,0,0
+#ifdef DLL
+FILETYPE VFT_DLL
+#else
+FILETYPE VFT_APP
+#endif
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "DCD"
+      VALUE "FileDescription", "DCD Thumbs"
+      VALUE "FileVersion", "1.0.0"
+      VALUE "LegalCopyright", "MIT License"
+#ifdef DLL
+      VALUE "OriginalFilename", "DcdThumbs.dll"
+#else
+      VALUE "OriginalFilename", "DcdThumbsWorker.exe"
+#endif
+      VALUE "ProductName", "DCD Thumbs"
+      VALUE "ProductVersion", "1.0.0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
