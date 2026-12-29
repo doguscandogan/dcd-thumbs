@@ -94,6 +94,8 @@ def special_psd_cases():
     yield 'not merged.psd', flat_psd(3, 8, 3, red, version=bytes(5)), None
     yield 'not merged, preview.psd', flat_psd(3, 8, 3, red, version=bytes(5), preview=green), GREEN
     yield 'transparent.psd', flat_psd(3, 8, 4, b'\xff' * 3 * dots + bytes(dots), alpha=True, preview=white), None
+    yield 'not from photoshop.psd', flat_psd(3, 8, 4, red + b'\x80' * dots), (*RED[:3], 128)
+    yield 'saved selection.psd', flat_psd(3, 8, 4, red + b'\x80' * dots, version=b'\0\0\0\1\1'), RED
     palette = b''.join(bytes([v]) * 256 for v in RED[:3])
     yield 'wrong profile.psd', psd('cmyk', 8, 0, 0, 0, profile('rgb')), (*WANT['cmyk'], 255)
     yield 'indexed.psd', flat_psd(2, 8, 1, b'\7' * dots, palette=palette, clear=b'\0\6'), RED

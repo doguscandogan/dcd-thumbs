@@ -6,6 +6,8 @@ struct Psd {
     BYTE pal[768];
     int clear = -1;
     bool hasPal = false, merged = true, alpha = false;
+    bool photoshop = false;  // has data that Photoshop always writes, or channel names
+    bool straight = false;   // the merged image is not blended onto white
     Bytes jpeg, icc;
 };
 
@@ -37,6 +39,7 @@ static void readHeader(Reader& r, Psd& p) {
         r.skip(name | 1);
         u64 len = r.be(4), at = r.pos();
         if (at + len > end) break;
+        if (id == 1006 || id == 1045 || id == 1057) p.photoshop = true;
         if (id == 1036 && len > 28 && len < (16u << 20)) {
             r.skip(28);
             p.jpeg.resize((size_t)len - 28);
@@ -63,9 +66,12 @@ static void readLayers(Reader& r, Psd& p) {
     if (n > r.size() - r.pos()) throw Bad();
     if (n >= (u64)L + 2) {
         u64 info = r.be(L), at = r.pos();
-        if (info >= 2)
-            p.alpha = (short)r.be(2) < 0;
-        else if (at + info + 4 <= end) {  // 16-bit files keep their layers in a tagged block
+        if (info >= 2) {
+            int count = (short)r.be(2);
+            // Some other programs mark transparency only by one more channel.
+            p.straight = count > 0 && !p.photoshop && p.ch == (p.mode == 4 ? 5 : p.mode == 3 ? 4 : 2);
+            p.alpha = count < 0 || p.straight;
+        } else if (at + info + 4 <= end) {  // 16-bit files keep their layers in a tagged block
             r.seek(at + info);
             u64 g = r.be(4);
             if (r.pos() + g <= end) r.skip(g);
@@ -209,7 +215,7 @@ static HBITMAP fromMerged(Reader& r, Psd& p, int cx) {
     if (m.alpha) a = c[m.colors];  // a copy: gray files need that plane again for a colour
     if (m.indexed) a = c[3];
     // Photoshop blends the merged image onto white. Undo that before converting colours.
-    if (m.alpha)
+    if (m.alpha && !p.straight)
         for (size_t i = 0; i < m.count; i++)
             for (int q = 0; q < m.colors; q++) {
                 int A = a[i];
