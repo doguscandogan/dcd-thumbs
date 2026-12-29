@@ -65,30 +65,28 @@ static void readLayers(Reader& r, Psd& p) {
         u64 info = r.be(L), at = r.pos();
         if (info >= 2)
             p.alpha = (short)r.be(2) < 0;
-        else {  // 16-bit files keep their layers in a tagged block
-            if (at + info + 4 <= end) {
-                r.seek(at + info);
-                u64 g = r.be(4);
-                if (r.pos() + g <= end) r.skip(g);
-                while (r.pos() + 12 <= end) {
-                    UINT sig = (UINT)r.be(4), key = (UINT)r.be(4);
-                    if (sig != '8BIM' && sig != '8B64') break;
-                    bool wide = p.ver == 2 && (sig == '8B64' || key == 'Lr16' || key == 'Layr' || key == 'Mt16' ||
-                                               key == 'Mtrn' || key == 'LMsk' || key == 'Alph' || key == 'FMsk' ||
-                                               key == 'lnk2' || key == 'FEid' || key == 'FXid' || key == 'PxSD');
-                    u64 len = r.be(wide ? 8 : 4);
-                    if (key == 'Mt16' || key == 'Mtrn') {
-                        p.alpha = true;
-                        break;
-                    }
-                    if ((key == 'Lr16' || key == 'Layr') && len >= 2) {
-                        p.alpha = (short)r.be(2) < 0;
-                        break;
-                    }
-                    len = (len + 3) & ~3ull;
-                    if (len > end - r.pos()) break;
-                    r.skip(len);
+        else if (at + info + 4 <= end) {  // 16-bit files keep their layers in a tagged block
+            r.seek(at + info);
+            u64 g = r.be(4);
+            if (r.pos() + g <= end) r.skip(g);
+            while (r.pos() + 12 <= end) {
+                UINT sig = (UINT)r.be(4), key = (UINT)r.be(4);
+                if (sig != '8BIM' && sig != '8B64') break;
+                bool wide = p.ver == 2 && (sig == '8B64' || key == 'Lr16' || key == 'Layr' || key == 'Mt16' ||
+                                           key == 'Mtrn' || key == 'LMsk' || key == 'Alph' || key == 'FMsk' ||
+                                           key == 'lnk2' || key == 'FEid' || key == 'FXid' || key == 'PxSD');
+                u64 len = r.be(wide ? 8 : 4);
+                if (key == 'Mt16' || key == 'Mtrn') {
+                    p.alpha = true;
+                    break;
                 }
+                if ((key == 'Lr16' || key == 'Layr') && len >= 2) {
+                    p.alpha = (short)r.be(2) < 0;
+                    break;
+                }
+                len = (len + 3) & ~3ull;
+                if (len > end - r.pos()) break;
+                r.skip(len);
             }
         }
     }
@@ -116,7 +114,7 @@ static void unpack(const BYTE* s, size_t n, BYTE* d, size_t want) {
 
 // How the merged image is stored and how it is reduced while reading.
 struct Merged {
-    int colors, use, planes, comp, step, tw, th;
+    int colors, use, comp, step, tw, th;
     bool bits1, indexed, alpha;
     size_t row, count;
     std::vector<UINT> lens;  // length of each compressed row
@@ -132,7 +130,6 @@ static Merged layout(Reader& r, Psd& p, int cx) {
     readLayers(r, p);
     m.alpha = p.alpha && p.ch > m.colors && !m.indexed && !m.bits1;
     m.use = m.colors + (m.alpha ? 1 : 0);
-    m.planes = m.indexed ? 4 : m.use;
     m.comp = (int)r.be(2);
     if (m.comp > 1) throw Bad();
     m.row = m.bits1 ? ((size_t)p.w + 7) / 8 : (size_t)p.w * (p.depth / 8);
@@ -149,9 +146,11 @@ static Merged layout(Reader& r, Psd& p, int cx) {
     } else if ((u64)m.row * p.h * m.use > r.size() - r.pos())
         throw Bad();
 
-    fit(p.w, p.h, cx, m.tw, m.th);
+    u64 longest = std::max({p.w, p.h, cx});  // never enlarge
+    m.tw = std::max(1, (int)((u64)p.w * cx / longest));
+    m.th = std::max(1, (int)((u64)p.h * cx / longest));
     m.count = (size_t)m.tw * m.th;
-    for (int i = 0; i < std::max(m.planes, 3); i++) m.c[i].assign(m.count, 0);
+    for (Bytes& c : m.c) c.resize(m.count);
     return m;
 }
 
@@ -216,11 +215,9 @@ static HBITMAP fromMerged(Reader& r, Psd& p, int cx) {
                 int A = a[i];
                 c[q][i] = A ? (BYTE)std::min(255, std::max(0, ((c[q][i] - (255 - A)) * 255 + A / 2) / A)) : 0;
             }
-    bool converted = !m.indexed && !m.bits1 && toSrgb(p.icc, m.colors, c, m.count);
-    if (!converted && p.mode == 4) {
-        for (size_t i = 0; i < m.count; i++)
-            for (int q = 0; q < 3; q++) c[q][i] = (BYTE)(c[q][i] * c[3][i] / 255);
-    } else if (!converted && m.colors == 1 && !m.indexed) {
+    bool converted =
+        !m.indexed && !m.bits1 && (toSrgb(p.icc, m.colors, c, m.count) || (p.mode == 4 && toSrgb({}, 4, c, m.count)));
+    if (!converted && m.colors == 1 && !m.indexed) {
         c[1] = c[0];
         c[2] = c[0];
     }

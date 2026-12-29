@@ -37,7 +37,8 @@ def profile(mode):
 
 
 def packbits(row):
-    return b''.join(bytes([len(row[i:i + 128]) - 1]) + row[i:i + 128] for i in range(0, len(row), 128))
+    """Eight bytes as they are, then eight equal ones as a run, and so on."""
+    return b''.join(bytes([249, row[i]]) if i % 16 else b'\7' + row[i:i + 8] for i in range(0, len(row), 8))
 
 
 def psd(mode, depth, packed, alpha, big, icc):
@@ -49,6 +50,8 @@ def psd(mode, depth, packed, alpha, big, icc):
     size = '>Q' if big else '>I'
     resources = b'8BIM' + struct.pack('>HHI', 1039, 0, len(icc)) + icc + bytes(len(icc) % 2) if icc else b''
     layers = struct.pack(size, 2) + struct.pack('>h', -1 if alpha else 0)
+    if depth == 16:  # Photoshop keeps the layers of these in a block of their own
+        layers = struct.pack(size, 0) + bytes(4) + b'8BIMLr16' + layers
     data = b'\0\1' + b''.join(struct.pack('>I' if big else '>H', len(packbits(r))) for r in rows) + b''.join(map(packbits, rows)) \
         if packed else b'\0\0' + b''.join(rows)
     return b'8BPS' + struct.pack('>H6xHIIHH', 2 if big else 1, len(planes), H, W, depth, number) + bytes(4) \
@@ -68,9 +71,9 @@ def psd_cases():
 RED, GREEN, WHITE = (200, 40, 30, 255), (30, 150, 60, 255), (255, 255, 255, 255)
 
 
-def picture(colour, kind):
+def picture(colour, kind, size=(64, 48)):
     f = io.BytesIO()
-    im = Image.new('RGBA', (64, 48), colour)
+    im = Image.new('RGBA', size, colour)
     im.save(f, 'PNG') if kind == 'PNG' else im.convert('RGB').save(f, kind, quality=95)
     return f.getvalue()
 
@@ -98,23 +101,26 @@ def special_psd_cases():
     # Column 128 of 256 covers 1000.5 to 1008.3 of 2001, and the edge is at 1004.
     edge = b''.join((bytes([a]) * 1004 + bytes([b]) * 997) * 20 for a, b in zip(RED[:3], GREEN))
     yield 'large.psd', flat_psd(3, 8, 3, edge, 2001, 20), (106, 101, 47, 255)
+    edge = b''.join(bytes([a]) * 20 * 1004 + bytes([b]) * 20 * 997 for a, b in zip(RED[:3], GREEN))
+    yield 'tall.psd', flat_psd(3, 8, 3, edge, 20, 2001), (106, 101, 47, 255)
 
 
 def pdf(drawing, comment=b''):
-    """One 200 x 100 page."""
-    objects = [b'<</Type/Catalog/Pages 2 0 R>>', b'<</Type/Pages/Kids[3 0 R]/Count 1>>',
+    """A 200 x 100 page, and an empty one."""
+    objects = [b'<</Type/Catalog/Pages 2 0 R>>', b'<</Type/Pages/Kids[3 0 R 5 0 R]/Count 2>>',
                b'<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Contents 4 0 R/Resources<<>>>>',
-               b'<</Length %d>>stream\n%s\nendstream' % (len(drawing), drawing)]
+               b'<</Length %d>>stream\n%s\nendstream' % (len(drawing), drawing),
+               b'<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Resources<<>>>>']
     out, at = b'%PDF-1.5\n' + comment, []
     for n, o in enumerate(objects, 1):
         at.append(len(out))
         out += b'%d 0 obj%s endobj\n' % (n, o)
     table = b''.join(b'%010d 00000 n \n' % a for a in at)
-    return out + b'xref\n0 5\n0000000000 65535 f \n' + table + b'trailer<</Size 5/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF' % len(out)
+    return out + b'xref\n0 6\n0000000000 65535 f \n' + table + b'trailer<</Size 6/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF' % len(out)
 
 
-def xmp(colour, tag=b'xmpGImg'):
-    text = base64.b64encode(picture(colour, 'JPEG'))
+def xmp(colour, tag=b'xmpGImg', size=(64, 48)):
+    text = base64.b64encode(picture(colour, 'JPEG', size))
     lines = b'&#xA;'.join(text[i:i + 76] for i in range(0, len(text), 76))
     return b'<' + tag + b':image>' + lines + b'</' + tag + b':image>'
 
@@ -146,7 +152,10 @@ def document_cases():
     yield 'variable.svg', svg(b'fill:var(--a)', b'<style>:root{--a:#c8281e}</style>'), RED
     yield 'modern colour.svg', svg(b'fill:rgb(200 40 30 / 100%)'), RED
     yield 'unknown variable.svg', b'<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30" fill="#c8281e"><rect width="40" height="30" fill="var(--a)"/></svg>', RED
-    yield 'linked file.svg', svg(b'fill:none', b'<image href="file:///C:/Windows/Web/Screen/img100.jpg" width="40" height="30"/>'), None
+    yield 'text.svg', svg(b'fill:none', '<text x="-10" y="50" font-size="99" font-family="Arial" fill="#c8281e">\u25a0</text>'.encode()), RED
+    yield 'dark.svg', svg(b'fill:none', b'<rect width="40" height="9"/>'), WHITE  # the middle shows what is behind it
+    yield 'light.svg', svg(b'fill:none', b'<rect width="40" height="9" fill="#fff"/>'), (116, 116, 116, 255)
+    yield 'linked file.svg', svg(b'fill:none', b'<image href="plain.svg" width="40" height="30"/>'), None
     yield 'empty.svg', svg(b'fill:none'), None
     yield 'bomb.svgz', gzip.compress(svg(fill, b' ' * (40 << 20))), None
 
@@ -160,11 +169,12 @@ def document_cases():
     yield 'stored preview.ai', pdf(red_page, b'%Adobe Illustrator\n' + xmp(GREEN).replace(b'\n', b'') + b'\n'), RED
 
     notice = b'%Adobe Illustrator application/vnd.adobe.illustrator\n'  # saved without PDF content
-    yield 'notice.ai', pdf(red_page, notice + xmp(GREEN).replace(b'\n', b'') + b'\n'), GREEN
+    yield 'notice.ai', pdf(red_page, notice + (xmp(GREEN) + xmp(RED, size=(128, 96))).replace(b'\n', b'') + b'\n'), GREEN
     yield 'broken.ai', pdf(red_page, b'%Adobe Illustrator\n' + xmp(GREEN).replace(b'\n', b'') + b'\n')[:-200], GREEN
     yield 'placed picture.pdf', pdf(red_page, xmp(GREEN).replace(b'\n', b'') + b'\n')[:-200], None
 
     yield 'preview.eps', b'%!PS-Adobe-3.1 EPSF-3.0\n' + xmp(RED), RED
+    yield 'two previews.eps', b'%!PS-Adobe-3.1 EPSF-3.0\n' + xmp(GREEN) + xmp(RED, size=(128, 96)), RED
     yield 'attribute.eps', b'%!PS-Adobe-3.1 EPSF-3.0\n<rdf:li xmpGImg:image="' + base64.b64encode(picture(RED, 'JPEG')) + b'"/>', RED
     yield 'no preview.eps', b'%!PS-Adobe-3.1 EPSF-3.0\nshowpage\n', None
     tiff = picture(RED, 'TIFF')
@@ -192,7 +202,7 @@ def main():
             with open(path, 'wb') as f:
                 f.write(content)
         # A few seconds of damaged copies follow the pictures.
-        result = subprocess.run([TEST, tmp, '10', *files], capture_output=True, text=True)
+        result = subprocess.run([TEST, tmp, '10', *files], cwd=tmp, capture_output=True, text=True)
         if 'no crash; live objects 0;' not in result.stdout:
             sys.exit(f'test.exe stopped with code {result.returncode:#x}\n{result.stdout[-500:]}')
         for i, (name, _, want) in enumerate(cases, 1):

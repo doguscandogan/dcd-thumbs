@@ -40,10 +40,7 @@ public:
         base = p;
         have = at = 0;
     }
-    void skip(u64 n) {
-        if (n > total - pos()) throw Bad();
-        seek(pos() + n);
-    }
+    void skip(u64 n) { seek(pos() + n); }
     void read(BYTE* d, size_t n) {
         while (n) {
             if (at == have) {
@@ -70,8 +67,7 @@ public:
 };
 
 // image.cpp
-void fit(int w, int h, int cx, int& tw, int& th);  // shrink to cx, never enlarge
-HBITMAP makeBitmap(int w, int h, BYTE** bits);     // 32-bit top-down, premultiplied BGRA
+HBITMAP makeBitmap(int w, int h, BYTE** bits);  // 32-bit top-down, premultiplied BGRA
 struct Shades {
     int dark = 0, light = 0, clear = 0;
     bool empty = true;

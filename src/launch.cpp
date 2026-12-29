@@ -60,8 +60,8 @@ HBITMAP inWorker(char kind, u64 size, const std::function<void(BYTE*)>& fill, in
                                         nullptr, nullptr) &&
               UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, &job.h, sizeof job.h,
                                         nullptr, nullptr) &&
-              CreateProcessW(exe, args, nullptr, nullptr, TRUE, CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
-                             nullptr, nullptr, &si.StartupInfo, &pi);
+              CreateProcessW(exe, args, nullptr, nullptr, TRUE, EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr,
+                             &si.StartupInfo, &pi);
     DeleteProcThreadAttributeList(si.lpAttributeList);
     if (!ok) throw Bad();
     Handle process, thread;

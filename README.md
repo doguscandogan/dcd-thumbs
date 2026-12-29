@@ -41,7 +41,7 @@ To remove it, double-click `Uninstall.cmd`. With `-Force`, the previous handlers
 - PDF and AI files are drawn by Windows' own PDF engine, which leaves out a few kinds of images and shows some CMYK colours duller than Adobe apps.
 - PDFs with a password keep their normal icon, and so do PDFs with AES-256 editing restrictions, which Windows' PDF engine does not open.
 - White artwork in EPS and older AI files is on white, as in the stored preview, so it can look blank.
-- Very large files (PDF, AI, Sketch, KRA and ORA over 400 MB, SVG over 32 MB) and drawings that need more than 10 seconds or 1.5 GB of memory keep their normal icon.
+- Very large files (PDF, Sketch, KRA and ORA over 400 MB, SVG over 32 MB) and drawings that need more than 10 seconds or 1.5 GB of memory keep their normal icon. AI files show the stored preview then, if they have one.
 - PSDs saved without "Maximize Compatibility" have no full image inside, so they show the small preview, or nothing.
 - In SVG, animation and CSS that depends on the page (media queries, positions set in CSS) are ignored.
 - Lab, multichannel, duotone and 32-bit PSDs use the small preview Photoshop stores in the file.

@@ -17,8 +17,8 @@ struct Transform {
     }
 };
 
-// Converts gray, RGB or CMYK planes (CMYK: 255 = no ink) to sRGB with the file's own profile. False if Windows cannot
-// use it.
+// Converts gray, RGB or CMYK planes (CMYK: 255 = no ink) to sRGB with the file's own profile, or SWOP for CMYK without
+// one. False if there is no profile that Windows can use.
 bool toSrgb(const Bytes& icc, int channels, Bytes* c, size_t count) {
     if (icc.empty() && channels != 4) return false;
     wchar_t srgb[] = L"sRGB Color Space Profile.icm", swop[] = L"RSWOP.icm";  // both come with Windows
@@ -57,9 +57,7 @@ bool toSrgb(const Bytes& icc, int channels, Bytes* c, size_t count) {
                                    0.0722 * lin(x.rgb.blue / 65535.0));
     }
     for (int i = 0; i < 4096; i++)
-        curve[i] =
-            (BYTE)(255 * std::min(1.0, std::max(0.0, enc(std::max(0.0, (lin(i / 4095.0) - black) / (1 - black))))) +
-                   0.5);
+        curve[i] = (BYTE)(255 * enc(std::max(0.0, (lin(i / 4095.0) - black) / (1 - black))) + 0.5);
 
     std::vector<COLOR> px(65536);
     for (size_t at = 0; at < count; at += px.size()) {

@@ -51,6 +51,8 @@ $classes = 'HKLM:\SOFTWARE\Classes'; $other = '{11111111-1111-1111-1111-11111111
 $key = "$classes\.kra\ShellEx\{e357fccd-a995-4576-b01f-234630154e96}"
 foreach ($gone in $false, $true) {
     New-Item $key, "$classes\CLSID\$other" -Force | Out-Null; Set-Item $key $other
+    Invoke-Script -More '-Formats', '.kra'
+    if (Get-Registered) { throw 'A handler was replaced without -Force' }
     Invoke-Script -More '-Formats', '.kra', '-Force'
     $n = Get-Registered; if ($n -ne 1) { throw "Expected .kra to be taken over, found $n formats" }
     if ($gone) { Remove-Item "$classes\CLSID\$other" }

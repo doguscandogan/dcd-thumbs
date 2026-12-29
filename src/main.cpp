@@ -2,7 +2,6 @@
 #include "common.h"
 #include <thumbcache.h>
 #include <wrl/module.h>
-#pragma comment(lib, "ole32")
 #pragma comment(lib, "gdi32")
 #pragma comment(lib, "runtimeobject")
 #pragma comment(lib, "shlwapi")

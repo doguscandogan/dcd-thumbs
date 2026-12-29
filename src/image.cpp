@@ -1,12 +1,6 @@
 // Bitmaps: size, scaling, and the background behind transparent artwork.
 #include "common.h"
 
-void fit(int w, int h, int cx, int& tw, int& th) {
-    int m = std::max({w, h, cx});
-    tw = std::max(1, (int)((long long)w * cx / m));
-    th = std::max(1, (int)((long long)h * cx / m));
-}
-
 HBITMAP makeBitmap(int w, int h, BYTE** bits) {
     BITMAPINFO b = {{sizeof(BITMAPINFOHEADER), w, -h, 1, 32}};
     HBITMAP r = CreateDIBSection(nullptr, &b, DIB_RGB_COLORS, (void**)bits, nullptr, 0);
@@ -21,7 +15,7 @@ Shades shades(const BYTE* bgra, size_t count) {
         const BYTE* p = bgra + i * 4;
         int a = p[3];
         if (a < 250) clear++;
-        if (a < 32) continue;
+        if (!a) continue;
         int lum = (p[0] * 29 + p[1] * 150 + p[2] * 77) / a;  // unpremultiplied, 0..256
         seen += a;
         if (lum < 70)

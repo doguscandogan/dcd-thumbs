@@ -15,31 +15,30 @@ unsafe fn give(v: Vec<u8>, out: *mut *mut u8, len: *mut usize) {
 
 /// The installed fonts, under the names that browsers know them by.
 fn fonts() -> Arc<usvg::fontdb::Database> {
+    let mut found = usvg::fontdb::Database::new();
+    found.load_system_fonts();
     let mut db = usvg::fontdb::Database::new();
-    db.load_system_fonts();
     db.set_monospace_family("Consolas");
-    // To fontdb "Arial Black" is Arial with weight 900. Add such names as families of their own.
-    for mut f in db.faces().cloned().collect::<Vec<_>>() {
-        if let Some((_, style)) = f.post_script_name.split_once('-') {
-            f.families[0].0 += &format!(" {style}");
-            db.push_face_info(f);
-        }
-    }
-    // Names that browsers map to another font when it is not installed.
-    for (name, real) in [
-        ("Helvetica", "Arial"),
-        ("Courier", "Courier New"),
-        ("system-ui", "Segoe UI"),
-    ] {
-        if db.faces().any(|f| f.families[0].0 == name) {
-            continue;
-        }
-        for mut f in db.faces().cloned().collect::<Vec<_>>() {
-            if f.families[0].0 == real {
-                f.families[0].0 = name.into();
-                db.push_face_info(f);
+    // Names are added to a face, not faces to the list: a character that no font has is looked up in every face.
+    for mut f in found.faces().cloned() {
+        let (name, lang) = f.families[0].clone();
+        // To fontdb "Arial Black" (Arial-Black) is Arial with weight 900. Bold and italic have no name of their own.
+        if let Some((base, style)) = f.post_script_name.split_once('-') {
+            if base == name.replace(' ', "") && !matches!(f.weight.0, 400 | 700) {
+                f.families.push((format!("{name} {style}"), lang));
             }
         }
+        // Names that browsers map to another font when it is not installed.
+        for (other, real) in [
+            ("Helvetica", "Arial"),
+            ("Courier", "Courier New"),
+            ("system-ui", "Segoe UI"),
+        ] {
+            if name == real && !found.faces().any(|f| f.families[0].0 == other) {
+                f.families.push((other.into(), lang));
+            }
+        }
+        db.push_face_info(f);
     }
     Arc::new(db)
 }
@@ -158,5 +157,19 @@ pub unsafe extern "C" fn dcd_zip_preview(
             1
         }
         _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn font_names() {
+        let db = super::fonts();
+        for name in ["Helvetica", "Courier", "system-ui", "Arial Black"] {
+            assert!(
+                db.faces().any(|f| f.families.iter().any(|x| x.0 == name)),
+                "{name}"
+            );
+        }
     }
 }

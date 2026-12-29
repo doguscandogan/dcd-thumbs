@@ -6,9 +6,7 @@ use std::collections::HashMap;
 const MAX: usize = 48 << 20;
 
 pub fn simplify(mut s: String) -> String {
-    if s.contains("data:img/") {
-        s = s.replace("data:img/", "data:image/");
-    } // written by some Photoshop versions
+    s = s.replace("data:img/", "data:image/"); // written by some Photoshop versions
     if s.contains("var(") {
         let vars = definitions(&s);
         for _ in 0..8 {
@@ -28,34 +26,24 @@ pub fn simplify(mut s: String) -> String {
             });
         }
     }
-    if s.contains("currentcolor") {
-        s = s.replace("currentcolor", "currentColor");
-    }
-    if s.contains("light-dark(") {
-        s = calls(&s, "light-dark", &|a| {
-            split_top(a).map(|(l, _)| l.trim().to_owned())
-        });
-    }
-    if s.contains("color-mix(") {
-        // Not mixed: the colour with the larger share.
-        s = calls(&s, "color-mix", &|a| {
-            let (x, y) = split_top(split_top(a)?.1)?;
-            let share = |c: &str| c.trim().rsplit_once(' ')?.1.strip_suffix('%')?.parse().ok();
-            let x_share: f32 = share(x).or(share(y).map(|p| 100.0 - p)).unwrap_or(50.0);
-            let c = if x_share < 50.0 { y } else { x }.trim();
-            let share = c.rsplit_once(' ').filter(|x| x.1.ends_with('%'));
-            Some(share.map_or(c, |x| x.0).to_owned())
-        });
-    }
+    s = s.replace("currentcolor", "currentColor");
+    s = calls(&s, "light-dark", &|a| {
+        split_top(a).map(|(l, _)| l.trim().to_owned())
+    });
+    // Not mixed: the colour with the larger share.
+    s = calls(&s, "color-mix", &|a| {
+        let (x, y) = split_top(split_top(a)?.1)?;
+        let share = |c: &str| c.trim().rsplit_once(' ')?.1.strip_suffix('%')?.parse().ok();
+        let x_share: f32 = share(x).or(share(y).map(|p| 100.0 - p)).unwrap_or(50.0);
+        let c = if x_share < 50.0 { y } else { x }.trim();
+        let share = c.rsplit_once(' ').filter(|x| x.1.ends_with('%'));
+        Some(share.map_or(c, |x| x.0).to_owned())
+    });
     for f in ["color", "oklch", "oklab"] {
-        if s.contains(f) {
-            s = calls(&s, f, &|a| wide(f, a));
-        }
+        s = calls(&s, f, &|a| wide(f, a));
     }
     for f in ["rgb", "rgba", "hsl", "hsla"] {
-        if s.contains(f) {
-            s = calls(&s, f, &|a| spaced(f, a));
-        }
+        s = calls(&s, f, &|a| spaced(f, a));
     }
     s
 }
@@ -72,15 +60,19 @@ fn definitions(s: &str) -> HashMap<String, String> {
         })
         .collect::<String>()
         .replace("&quot;", "'");
-    // Values may end up inside an attribute, where its own kind of quote would end it.
-    let quote = if s.contains("='") { "" } else { "'" };
+    // Values may end up inside an attribute, where its own kind of quote would end it. CDATA has no entities.
+    let quote = if s.contains("<![CDATA[") {
+        "'"
+    } else {
+        "&quot;"
+    };
     let (mut at, mut depth, mut plain) = (0, 0, false);
     while let Some(i) = s[at..].find("--") {
         let start = at + i;
         for (j, b) in s[at..start].bytes().enumerate() {
             match b {
                 b'{' => depth += 1,
-                b'}' => depth -= 1,
+                b'}' => depth = (depth - 1).max(0),
                 b'<' => depth = 0, // a tag, not a rule
                 _ => continue,
             }
@@ -98,7 +90,7 @@ fn definitions(s: &str) -> HashMap<String, String> {
             let end = v
                 .bytes()
                 .take(4096)
-                .position(|b| b";}<".contains(&b) || b == b'"' && depth < 1)
+                .position(|b| b";}<&".contains(&b) || b == b'"' && depth < 1)
                 .unwrap_or(0);
             let e = m.entry(s[start..at].to_owned()).or_default();
             if plain || e.is_empty() {
@@ -291,7 +283,7 @@ fn spaced(f: &str, a: &str) -> Option<String> {
         .filter(|x| !x.is_empty())
         .collect();
     let base = f.trim_end_matches('a');
-    let pc = if base == "hsl" && !a.contains('%') {
+    let pc = if base == "hsl" && !v.get(1)?.ends_with('%') {
         "%"
     } else {
         ""
@@ -315,10 +307,13 @@ mod tests {
     #[test]
     fn colours() {
         assert_eq!(t("fill:color(display-p3 1 1 1)"), "fill:rgb(255,255,255)");
+        assert_eq!(t("color(display-p3 0.5 0.3 0.2)"), "rgb(136,73,45)");
+        assert_eq!(t("data:img/png"), "data:image/png");
         assert_eq!(t("rgb(255 0 0 / 50%)"), "rgba(255,0,0,0.5)");
         assert_eq!(t("rgb(1, 2, 3)"), "rgb(1,2,3)");
         assert_eq!(t("rgba(1, 2, 3, 50%)"), "rgba(1,2,3,0.5)");
         assert_eq!(t("hsl(240 100 50)"), "hsl(240,100%,50%)");
+        assert_eq!(t("hsl(240 100 50 / 50%)"), "hsla(240,100%,50%,0.5)");
         assert_eq!(t("oklch(0.628 0.2577 29.23)"), "rgb(255,0,0)");
         assert_eq!(t("color-mix(in srgb, #00f 58%, transparent)"), "#00f");
         assert_eq!(t("color-mix(in srgb, #00f 10%, white)"), "white");
@@ -344,11 +339,19 @@ mod tests {
             ":root{--a:#111;/* --a:#222; */}",
             ":root{--a:#111}@media x{/* y */ :root{--a:#222}}",
             ":root{--a:#111}@media x{z{b:c}:root{--a:#222}}",
+            "@property --a{syntax:'<color>'}.b{--a:#222}:root{--a:#111}",
+            "</style><desc>{</desc><style>.b{--a:#222}:root{--a:#111}",
             ":root{--a:#111}</style><g style=\"--a:#222\"/><style>",
         ] {
             assert!(t(&format!("<style>{other}y{{fill:var(--a)}}")).contains("fill:#111"));
         }
-        assert!(t("<style>:root{--f:\"A 3\",B}y{font-family:var(--f)}").contains("family:'A 3',B"));
-        assert!(t("<style>:root{--f:'A',B}</style><y font-family='var(--f)'/>").contains("='A,B'"));
+        assert!(t("<style>:root{--f:\"A 3\",B}y{font-family:var(--f)}")
+            .contains("family:&quot;A 3&quot;,B"));
+        assert!(t("<g style='--f:&#39;A&#39;;fill:var(--f)'/>")
+            .starts_with("<g style='--f:&#39;A&#39;;fill:"));
+        assert!(
+            t("<style>:root{--f:'A',B}</style><y font-family='var(--f)'/>")
+                .contains("='&quot;A&quot;,B'")
+        );
     }
 }
