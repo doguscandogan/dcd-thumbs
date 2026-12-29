@@ -12,17 +12,16 @@ static HBITMAP wholeFile(Reader& r, char kind, u64 limit, int cx) {
         cx);
 }
 
-HBITMAP previewThumbnail(const std::vector<Preview>& previews, int cx) {
+HBITMAP previewThumbnail(const std::vector<Bytes>& previews, int cx) {
     u64 size = 0;
-    for (auto& p : previews) size += 5 + p.data.size();
+    for (auto& p : previews) size += 4 + p.size();
     return inWorker(
         'I', size,
         [&](BYTE* d) {
             for (auto& p : previews) {
-                UINT n = (UINT)p.data.size();
-                *d++ = (BYTE)p.format;
+                UINT n = (UINT)p.size();
                 memcpy(d, &n, 4);
-                memcpy(d + 4, p.data.data(), n);
+                memcpy(d + 4, p.data(), n);
                 d += 4 + n;
             }
         },
@@ -30,8 +29,9 @@ HBITMAP previewThumbnail(const std::vector<Preview>& previews, int cx) {
 }
 
 // Adobe apps store base64 JPEGs in the XMP metadata, which is plain text inside the file.
-static void findXmp(Reader& r, std::vector<Preview>& found, bool inBlocks = false) {
-    static const char tag[] = "GImg:image>";  // xmpGImg, or xapGImg before 2006 or so
+static void findXmp(Reader& r, std::vector<Bytes>& found, bool inBlocks = false) {
+    static const char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    static const char tag[] = "GImg:image";  // xmpGImg, or xapGImg before 2006 or so; an element or an attribute
     const size_t T = sizeof(tag) - 1, CHUNK = 1 << 20;
     Bytes buf;
     u64 end = std::min(r.size(), (u64)512 << 20), at = 0;
@@ -42,7 +42,6 @@ static void findXmp(Reader& r, std::vector<Preview>& found, bool inBlocks = fals
         r.read(buf.data(), n);
         auto hit = std::search(buf.begin(), buf.end(), tag, tag + T);
         if (hit == buf.end()) {
-            if (n <= T) break;
             at += at + n < end ? n - T : n;
             continue;
         }
@@ -54,7 +53,6 @@ static void findXmp(Reader& r, std::vector<Preview>& found, bool inBlocks = fals
         bool entity = false;
         for (u64 stop = std::min<u64>(end, r.pos() + (4u << 20)); r.pos() < stop;) {
             BYTE c = (BYTE)r.be(1);
-            int x;
             if (c == '<') break;
             if (!c && inBlocks) {  // InDesign ends each 4 KB block with data of its own
                 r.seek(std::min(end, (r.pos() + 4095) & ~4095ull));
@@ -68,19 +66,9 @@ static void findXmp(Reader& r, std::vector<Preview>& found, bool inBlocks = fals
                 if (c == ';') entity = false;
                 continue;
             }
-            if (c >= 'A' && c <= 'Z')
-                x = c - 'A';
-            else if (c >= 'a' && c <= 'z')
-                x = c - 'a' + 26;
-            else if (c >= '0' && c <= '9')
-                x = c - '0' + 52;
-            else if (c == '+')
-                x = 62;
-            else if (c == '/')
-                x = 63;
-            else
-                continue;
-            v = v << 6 | (UINT)x;
+            auto x = (const char*)memchr(digits, c, 64);
+            if (!x) continue;
+            v = v << 6 | (UINT)(x - digits);
             bits += 6;
             if (bits >= 8) {
                 bits -= 8;
@@ -88,55 +76,53 @@ static void findXmp(Reader& r, std::vector<Preview>& found, bool inBlocks = fals
             }
         }
         at = r.pos();
-        if (img.size() > 100 && img[0] == 0xFF && img[1] == 0xD8) found.push_back({'J', std::move(img)});
+        if (img.size() > 100 && img[0] == 0xFF && img[1] == 0xD8) found.push_back(std::move(img));
     }
 }
 
 // EPS with a binary header carries a TIFF preview.
-static void findTiff(Reader& r, std::vector<Preview>& found) {
-    BYTE h[28];
+static void findTiff(Reader& r, std::vector<Bytes>& found) {
+    UINT h[7];
     r.seek(0);
-    r.read(h, sizeof h);
-    auto le = [&](int o) { return (UINT)h[o] | (UINT)h[o + 1] << 8 | (UINT)h[o + 2] << 16 | (UINT)h[o + 3] << 24; };
-    UINT at = le(20), len = le(24);
-    if (!at || len <= 8 || len > (64u << 20) || (u64)at + len > r.size()) return;
-    Preview p{'T', Bytes(len)};
+    r.read((BYTE*)h, sizeof h);
+    UINT at = h[5], len = h[6];
+    if (!len || len > (64u << 20) || (u64)at + len > r.size()) return;
+    Bytes p(len);
     r.seek(at);
-    r.read(p.data.data(), len);
+    r.read(p.data(), len);
     found.push_back(std::move(p));
 }
 
-static HBITMAP pdfOrPreview(Reader& r, int cx) {
-    try {
-        return wholeFile(r, 'P', 400u << 20, cx);
-    } catch (const Bad&) {
-    }
-    std::vector<Preview> found;
+// The first preview in the metadata is the file's own. Others can belong to pictures placed in it.
+static HBITMAP ownPreview(Reader& r, int cx) {
+    std::vector<Bytes> found;
     findXmp(r, found);
+    if (!found.empty()) found.resize(1);
     return previewThumbnail(found, cx);
 }
 
-static HBITMAP illustrator(Reader& r, int cx) {
-    HBITMAP b = nullptr;
-    // Illustrator's own preview is exact at the size it was made for. Its PDF part can show seams, or only a notice.
-    if (cx <= 256) {
-        std::vector<Preview> found;
-        findXmp(r, found);
-        if (!found.empty()) {
-            found.resize(1);
-            try {
-                b = previewThumbnail(found, cx);
-            } catch (const Bad&) {
-            }
+// illustrator: made by Illustrator. noticeOnly: saved without PDF content, so the page is only Illustrator's notice.
+static HBITMAP pdfThumbnail(Reader& r, bool illustrator, bool noticeOnly, int cx) {
+    const u64 limit = 400u << 20;
+    if (noticeOnly) {
+        try {
+            return ownPreview(r, cx);
+        } catch (const Bad&) {
         }
     }
-    if (!b) b = pdfOrPreview(r, cx);
-    // Both are on white paper, where white artwork cannot be seen. If so, draw it without the paper.
+    HBITMAP b;
+    try {
+        b = wholeFile(r, 'P', limit, cx);
+    } catch (const Bad&) {
+        if (!illustrator) throw;
+        return ownPreview(r, cx);
+    }
+    // White artwork cannot be seen on the white page. If the page looks empty, draw it without the paper.
     BITMAP m = {};
     GetObject(b, sizeof m, &m);
-    if (shades((const BYTE*)m.bmBits, (size_t)m.bmWidth * m.bmHeight).light < 40) return b;
+    if (shades((const BYTE*)m.bmBits, (size_t)m.bmWidth * m.bmHeight).light < 100) return b;
     try {
-        HBITMAP t = wholeFile(r, 'A', 400u << 20, cx);
+        HBITMAP t = wholeFile(r, 'A', limit, cx);
         GetObject(t, sizeof m, &m);
         Shades s = shades((const BYTE*)m.bmBits, (size_t)m.bmWidth * m.bmHeight);
         if (s.clear >= 2 && s.light > 60) {
@@ -144,14 +130,14 @@ static HBITMAP illustrator(Reader& r, int cx) {
             std::swap(b, t);
         }
         DeleteObject(t);
-    } catch (const Bad&) {
+    } catch (...) {  // keep the picture that is ready
     }
     return b;
 }
 
 HBITMAP documentThumbnail(Reader& r, int cx) {
     static const BYTE indd[8] = {0x06, 0x06, 0xED, 0xF5, 0xD8, 0x1D, 0x46, 0xE5};
-    BYTE h[4096] = {};
+    BYTE h[64 << 10] = {};
     size_t n = (size_t)std::min<u64>(sizeof h, r.size());
     r.read(h, n);
     auto starts = [&](const void* m, size_t k) { return n >= k && !memcmp(h, m, k); };
@@ -159,17 +145,19 @@ HBITMAP documentThumbnail(Reader& r, int cx) {
         size_t e = std::min(n, within);
         return std::search(h, h + e, m, m + strlen(m)) != h + e;
     };
-    std::vector<Preview> found;
+    std::vector<Bytes> found;
     if (starts("PK\3\4", 4)) return wholeFile(r, 'Z', 400u << 20, cx);
-    bool dos = starts("\xC5\xD0\xD3\xC6", 4) && n >= 28;
+    bool dos = starts("\xC5\xD0\xD3\xC6", 4);
     if (dos || starts(indd, 8) || has("%!PS", 16)) {
         if (dos) findTiff(r, found);
         findXmp(r, found, starts(indd, 8));
         return previewThumbnail(found, cx);
     }
-    if (has("%PDF-", 1024) && !has("<svg", 1024)) {
-        if (has("Adobe Illustrator", sizeof h)) return illustrator(r, cx);
-        return pdfOrPreview(r, cx);
+    if (has("%PDF-", 1028) && !has("<svg", 1024)) {
+        // The file's own metadata is near the start. Placed pictures have some too.
+        bool notice = has("<x:xmpmeta", 4096) && has("<dc:format>application/vnd.adobe.illustrator", n) &&
+                      !has("<dc:format>application/pdf", n);
+        return pdfThumbnail(r, has("Adobe Illustrator", 4096), notice, cx);
     }
     return wholeFile(r, 'S', 32u << 20, cx);
 }

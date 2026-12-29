@@ -1,5 +1,5 @@
 // DcdThumbsWorker.exe: draws one picture and exits. Started by the DLL with a memory and time limit (see inWorker in
-// documents.cpp).
+// launch.cpp).
 //   PDF, AI      first page, by the PDF engine built into Windows
 //   SVG, SVGZ    by resvg (render/)
 //   zip          the preview PNG inside Sketch, KRA and ORA files
@@ -14,11 +14,8 @@
 #include <winrt/Windows.Data.Pdf.h>
 #include <winrt/Windows.UI.h>
 #include <winrt/Windows.Storage.Streams.h>
-#pragma comment(lib, "ole32")
-#pragma comment(lib, "shcore")
 #pragma comment(lib, "shlwapi")
 #pragma comment(lib, "windowsapp")
-#pragma comment(lib, "windowscodecs")
 
 extern "C" {  // render/src/lib.rs
 int dcd_svg(const BYTE* data, size_t len, UINT cx, UINT* w, UINT* h, BYTE** out, size_t* outLen);
@@ -43,12 +40,8 @@ static Com<IWICImagingFactory> wic() {
 static void save(IWICBitmapSource* src, const Out& o) {
     UINT w, h;
     check_hresult(src->GetSize(&w, &h));
-    if (!w || !h) throw Bad();
-    UINT m = std::max(w, h), cx = (UINT)o.cx, tw = w, th = h;
-    if (m > cx) {
-        tw = std::max(1u, (UINT)((UINT64)w * cx / m));
-        th = std::max(1u, (UINT)((UINT64)h * cx / m));
-    }
+    UINT cx = (UINT)o.cx, m = std::max({w, h, cx});  // never enlarge
+    UINT tw = std::max(1u, (UINT)((UINT64)w * cx / m)), th = std::max(1u, (UINT)((UINT64)h * cx / m));
     // Convert before scaling: 1-bit and palette previews cannot be scaled smoothly as they are.
     Com<IWICFormatConverter> cv;
     Com<IWICBitmapScaler> sc;
@@ -81,6 +74,11 @@ static Com<IStream> memory(const BYTE* d, size_t n) {
 static void pdf(const BYTE* d, size_t n, bool transparent, const Out& o) {
     using namespace winrt::Windows::Data::Pdf;
     using namespace winrt::Windows::Storage::Streams;
+    // The engine's threads disturb each other while they decode JPEG 2000: a picture is missing, or the engine hangs.
+    // On two logical processors that almost never happens. On one, the engine hangs now and then.
+    static const char jpx[] = "JPXDecode";
+    if (std::search(d, d + n, jpx, jpx + 9) != d + n)
+        SetProcessAffinityMask(GetCurrentProcess(), (DWORD_PTR)3 << (GetCurrentProcessorNumber() & ~1u));
     IRandomAccessStream ras{nullptr};
     check_hresult(CreateRandomAccessStreamOverStream(memory(d, n).get(), BSOS_DEFAULT,
                                                      winrt::guid_of<IRandomAccessStream>(), winrt::put_abi(ras)));
@@ -91,7 +89,7 @@ static void pdf(const BYTE* d, size_t n, bool transparent, const Out& o) {
     float m = std::max(size.Width, size.Height);
     if (!(m > 0)) throw Bad();
     // The engine thickens thin lines and small text to whole pixels, so draw large and scale down.
-    float big = (float)(o.cx <= 512 ? 1024 : std::max(o.cx, std::min(o.cx * 2, 2560)));
+    float big = (float)std::clamp(o.cx * 2, 1024, 2560);
     PdfPageRenderOptions opt;
     opt.DestinationWidth(std::max(1u, (UINT)(size.Width * big / m + 0.5f)));
     opt.DestinationHeight(std::max(1u, (UINT)(size.Height * big / m + 0.5f)));
@@ -126,25 +124,23 @@ static void zip(const BYTE* d, size_t n, const Out& o) {
     save(open(memory(p, len).get(), GUID_ContainerFormatPng).get(), o);
 }
 
-// Blob: format letter, 32-bit length, data; repeated. Keeps the picture with the most detail.
+// Blob: 32-bit length, data; repeated. Keeps the picture with the most detail.
 static void previews(const BYTE* d, size_t n, const Out& o) {
     Com<IWICBitmapFrameDecode> best;
     UINT64 bestScore = 0;
-    while (n >= 5) {
-        char format = (char)d[0];
+    while (n > 4) {
         UINT len;
-        memcpy(&len, d + 1, 4);
-        d += 5;
-        n -= 5;
-        if (len > n) throw Bad();
+        memcpy(&len, d, 4);
+        d += 4;
+        n -= 4;
         try {
-            auto fr = open(memory(d, len).get(), format == 'T' ? GUID_ContainerFormatTiff : GUID_ContainerFormatJpeg);
+            auto fr = open(memory(d, len).get(), *d == 0xFF ? GUID_ContainerFormatJpeg : GUID_ContainerFormatTiff);
             UINT w, h;
             check_hresult(fr->GetSize(&w, &h));
             WICPixelFormatGUID pf;
             check_hresult(fr->GetPixelFormat(&pf));
             bool coarse = pf == GUID_WICPixelFormatBlackWhite || pf == GUID_WICPixelFormat1bppIndexed ||
-                          pf == GUID_WICPixelFormat4bppIndexed || pf == GUID_WICPixelFormat8bppIndexed;
+                          pf == GUID_WICPixelFormat4bppIndexed;
             UINT64 score = (UINT64)std::min(std::max(w, h), (UINT)o.cx) * (coarse ? 1 : 2);
             if ((UINT64)w * h <= 100000000 && score > bestScore) {
                 bestScore = score;
@@ -164,8 +160,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR args, int) {
     unsigned long long in, out, size;
     wchar_t kind;
     int cx;
-    if (swscanf_s(args, L"%llu %llu %llu %c %d", &in, &out, &size, &kind, 1u, &cx) != 5 || cx < 1 || cx > 4096)
-        return 2;
+    if (swscanf_s(args, L"%llu %llu %llu %c %d", &in, &out, &size, &kind, 1u, &cx) != 5) return 2;
     const BYTE* d = (const BYTE*)MapViewOfFile((HANDLE)in, FILE_MAP_READ, 0, 0, 0);
     BYTE* r = (BYTE*)MapViewOfFile((HANDLE)out, FILE_MAP_WRITE, 0, 0, 0);
     if (!d || !r) return 2;
@@ -180,10 +175,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR args, int) {
             svg(d, n, o);
         else if (kind == 'Z')
             zip(d, n, o);
-        else if (kind == 'I')
-            previews(d, n, o);
         else
-            throw Bad();
+            previews(d, n, o);
         code = 0;
     } catch (...) {
     }

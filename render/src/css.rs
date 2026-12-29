@@ -6,9 +6,8 @@ use std::collections::HashMap;
 const MAX: usize = 48 << 20;
 
 pub fn simplify(mut s: String) -> String {
-    if s.contains("data:img/") {
-        s = s.replace("data:img/", "data:image/");
-    } // written by some Photoshop versions
+    s = s.replace("data:img/", "data:image/"); // written by some Photoshop versions
+    s = numbers(&s);
     if s.contains("var(") {
         let vars = definitions(&s);
         for _ in 0..8 {
@@ -16,42 +15,83 @@ pub fn simplify(mut s: String) -> String {
                 break;
             }
             s = calls(&s, "var", &|a| {
-                let (name, fallback) = match a.split_once(',') {
-                    Some((n, f)) => (n.trim(), Some(f.trim())),
-                    None => (a.trim(), None),
-                };
-                vars.get(name)
-                    .map(|v| v.as_str())
-                    .or(fallback)
-                    .map(str::to_owned)
+                // An unknown one without a fallback is inherited, as in CSS.
+                let (name, fallback) = a.split_once(',').unwrap_or((a, "inherit"));
+                let v = vars.get(name.trim()).map_or(fallback.trim(), |v| v);
+                Some(v.to_owned())
             });
         }
+        // CDATA has no entities.
+        s = s
+            .split_inclusive("]]>")
+            .map(|x| match x.split_once("<![CDATA[") {
+                Some((a, c)) => format!("{a}<![CDATA[{}", c.replace("&quot;", "'")),
+                None => x.to_owned(),
+            })
+            .collect();
     }
-    if s.contains("light-dark(") {
-        s = calls(&s, "light-dark", &|a| {
-            split_top(a).map(|(l, _)| l.trim().to_owned())
-        });
-    }
+    s = s.replace("currentcolor", "currentColor");
+    s = s.replace("background:", "background-color:"); // matters on the <svg> element only
+    s = calls(&s, "light-dark", &|a| {
+        split_top(a).map(|(l, _)| l.trim().to_owned())
+    });
+    // Not mixed: the colour with the larger share.
+    s = calls(&s, "color-mix", &|a| {
+        let (x, y) = split_top(split_top(a)?.1)?;
+        let share = |c: &str| c.trim().rsplit_once(' ')?.1.strip_suffix('%')?.parse().ok();
+        let x_share: f32 = share(x).or(share(y).map(|p| 100.0 - p)).unwrap_or(50.0);
+        let c = if x_share < 50.0 { y } else { x }.trim();
+        let share = c.rsplit_once(' ').filter(|x| x.1.ends_with('%'));
+        Some(share.map_or(c, |x| x.0).to_owned())
+    });
     for f in ["color", "oklch", "oklab"] {
-        if s.contains(f) {
-            s = calls(&s, f, &|a| wide(f, a));
-        }
+        s = calls(&s, f, &|a| wide(f, a));
     }
     for f in ["rgb", "rgba", "hsl", "hsla"] {
-        if s.contains(f) {
-            s = calls(&s, f, &|a| spaced(f, a));
-        }
+        s = calls(&s, f, &|a| spaced(f, a));
     }
     s
 }
 
+/// Takes the space out of x="1 ", which is no number to usvg.
+fn numbers(s: &str) -> String {
+    let (mut out, mut value) = (String::with_capacity(s.len()), false);
+    for x in s.split_inclusive('"') {
+        let number = x.trim_end_matches([' ', '"']);
+        if value && x.ends_with(" \"") && number.parse::<f32>().is_ok() {
+            out += number;
+            out.push('"');
+        } else {
+            out += x;
+        }
+        value = x.ends_with("=\"");
+    }
+    out
+}
+
 fn definitions(s: &str) -> HashMap<String, String> {
     let mut m: HashMap<String, String> = HashMap::new();
-    let (mut at, mut plain) = (0, false);
+    // Without comments: they may hold old definitions.
+    let s: &str = &s
+        .split("/*")
+        .enumerate()
+        .map(|(i, x)| match x.split_once("*/") {
+            Some((_, rest)) if i > 0 => rest,
+            _ => x,
+        })
+        .collect::<String>()
+        .replace("&quot;", "'");
+    let (mut at, mut depth, mut plain) = (0, 0, false);
     while let Some(i) = s[at..].find("--") {
         let start = at + i;
-        if let Some(b) = s[at..start].rfind('{') {
-            plain = on_root(&s.as_bytes()[..at + b]);
+        for (j, b) in s[at..start].bytes().enumerate() {
+            match b {
+                b'{' => depth += 1,
+                b'}' => depth = (depth - 1).max(0),
+                b'<' => depth = 0, // a tag, not a rule
+                _ => continue,
+            }
+            plain = b == b'{' && depth == 1 && on_root(&s.as_bytes()[..at + j]);
         }
         let name_len = s[start..]
             .bytes()
@@ -61,14 +101,19 @@ fn definitions(s: &str) -> HashMap<String, String> {
         let rest = s[at..].trim_start();
         if name_len > 2 && rest.starts_with(':') {
             let v = &rest[1..];
-            let end = v.find([';', '}', '"', '<']).unwrap_or(v.len());
+            // A quote ends an attribute, but not a value in a rule.
+            let end = v
+                .bytes()
+                .take(4096)
+                .position(|b| b";}<&".contains(&b) || b == b'"' && depth < 1)
+                .unwrap_or(0);
             let e = m.entry(s[start..at].to_owned()).or_default();
             if plain || e.is_empty() {
                 *e = v[..end]
                     .trim()
                     .trim_end_matches("!important")
                     .trim()
-                    .to_owned();
+                    .replace(['"', '\''], "&quot;"); // also safe inside an attribute
             }
         }
     }
@@ -80,11 +125,8 @@ fn on_root(before: &[u8]) -> bool {
     let from = before.len().saturating_sub(300);
     let start = before[from..]
         .iter()
-        .rposition(|b| b"{}>;/[".contains(b))
+        .rposition(|b| b"{}>;[".contains(b))
         .map_or(from, |i| from + i + 1);
-    if start > 0 && before[start - 1] == b'{' {
-        return false;
-    }
     String::from_utf8_lossy(&before[start..])
         .split(',')
         .all(|x| matches!(x.trim(), ":root" | "svg" | "html" | "*"))
@@ -166,11 +208,7 @@ fn parts(a: &str) -> Option<([&str; 3], Option<&str>)> {
         None => (a, None),
     };
     let v: Vec<&str> = c.split_whitespace().collect();
-    if v.len() == 3 {
-        Some(([v[0], v[1], v[2]], alpha))
-    } else {
-        None
-    }
+    Some((v.try_into().ok()?, alpha))
 }
 
 fn encode(v: f64) -> f64 {
@@ -189,16 +227,10 @@ fn decode(v: f64) -> f64 {
 }
 
 fn rgba(linear: [f64; 3], alpha: Option<&str>) -> Option<String> {
-    let v = linear.map(|x| (encode(x.clamp(0.0, 1.0)) * 255.0).round() as u8);
+    let [r, g, b] = linear.map(|x| (encode(x.clamp(0.0, 1.0)) * 255.0).round() as u8);
     Some(match alpha {
-        Some(a) => format!(
-            "rgba({},{},{},{})",
-            v[0],
-            v[1],
-            v[2],
-            number(a, 1.0)?.clamp(0.0, 1.0)
-        ),
-        None => format!("rgb({},{},{})", v[0], v[1], v[2]),
+        Some(a) => format!("rgba({r},{g},{b},{})", number(a, 1.0)?.clamp(0.0, 1.0)),
+        None => format!("rgb({r},{g},{b})"),
     })
 }
 
@@ -207,23 +239,18 @@ fn wide(f: &str, a: &str) -> Option<String> {
         let (space, rest) = a.trim().split_once(char::is_whitespace)?;
         let (c, alpha) = parts(rest)?;
         let v = [number(c[0], 1.0)?, number(c[1], 1.0)?, number(c[2], 1.0)?];
-        let l = match space {
+        let l = v.map(decode);
+        let linear = match space {
             "srgb-linear" => v,
-            "srgb" | "display-p3" => v.map(decode),
+            "srgb" => l,
+            "display-p3" => [
+                1.2249 * l[0] - 0.2249 * l[1],
+                -0.0420 * l[0] + 1.0420 * l[1],
+                -0.0196 * l[0] - 0.0786 * l[1] + 1.0982 * l[2],
+            ],
             _ => return None,
         };
-        return rgba(
-            if space == "display-p3" {
-                [
-                    1.2249 * l[0] - 0.2249 * l[1],
-                    -0.0420 * l[0] + 1.0420 * l[1],
-                    -0.0196 * l[0] - 0.0786 * l[1] + 1.0982 * l[2],
-                ]
-            } else {
-                l
-            },
-            alpha,
-        );
+        return rgba(linear, alpha);
     }
     let (c, alpha) = parts(a)?;
     let l = number(c[0], 1.0)?;
@@ -249,23 +276,30 @@ fn wide(f: &str, a: &str) -> Option<String> {
     )
 }
 
-/// rgb(1 2 3 / 50%) to rgba(1,2,3,0.5). Leaves the comma form alone.
+/// rgb(1 2 3 / 50%) and rgba(1, 2, 3, 50%) to rgba(1,2,3,0.5).
 fn spaced(f: &str, a: &str) -> Option<String> {
-    if a.contains(',') {
-        return None;
-    }
-    let (c, alpha) = parts(a)?;
+    let v: Vec<&str> = a
+        .split([',', '/', ' ', '\t', '\r', '\n'])
+        .filter(|x| !x.is_empty())
+        .collect();
     let base = f.trim_end_matches('a');
-    Some(match alpha {
-        Some(x) => format!(
-            "{base}a({},{},{},{})",
-            c[0],
-            c[1],
-            c[2],
-            number(x, 1.0)?.clamp(0.0, 1.0)
-        ),
-        None => format!("{base}({},{},{})", c[0], c[1], c[2]),
-    })
+    let pc = |x: &str| {
+        if base == "hsl" && !x.ends_with('%') {
+            "%"
+        } else {
+            ""
+        }
+    };
+    match v[..] {
+        [x, y, z] => Some(format!("{base}({x},{y}{},{z}{})", pc(y), pc(z))),
+        [x, y, z, o] => Some(format!(
+            "{base}a({x},{y}{},{z}{},{})",
+            pc(y),
+            pc(z),
+            number(o, 1.0)?.clamp(0.0, 1.0)
+        )),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -277,15 +311,27 @@ mod tests {
     #[test]
     fn colours() {
         assert_eq!(t("fill:color(display-p3 1 1 1)"), "fill:rgb(255,255,255)");
+        assert_eq!(t("color(display-p3 0.5 0.3 0.2)"), "rgb(136,73,45)");
+        assert_eq!(t("data:img/png"), "data:image/png");
+        assert_eq!(t("cx=\"12 \" r=\"1\""), "cx=\"12\" r=\"1\"");
+        assert_eq!(t("<!ENTITY st0 \"a\">"), "<!ENTITY st0 \"a\">");
         assert_eq!(t("rgb(255 0 0 / 50%)"), "rgba(255,0,0,0.5)");
-        assert_eq!(t("rgb(1, 2, 3)"), "rgb(1, 2, 3)");
+        assert_eq!(t("rgb(1, 2, 3)"), "rgb(1,2,3)");
+        assert_eq!(t("rgba(1, 2, 3, 50%)"), "rgba(1,2,3,0.5)");
+        assert_eq!(t("hsl(240 100 50)"), "hsl(240,100%,50%)");
+        assert_eq!(t("hsl(240 100 50%)"), "hsl(240,100%,50%)");
+        assert_eq!(t("hsl(240 100 50 / 50%)"), "hsla(240,100%,50%,0.5)");
         assert_eq!(t("oklch(0.628 0.2577 29.23)"), "rgb(255,0,0)");
+        assert_eq!(t("color-mix(in srgb, #00f 58%, transparent)"), "#00f");
+        assert_eq!(t("color-mix(in srgb, #00f 10%, white)"), "white");
+        assert_eq!(t("currentcolor"), "currentColor");
+        assert_eq!(t("background:red"), "background-color:red");
         assert_eq!(t("stop-color(1 2 3)"), "stop-color(1 2 3)");
-        assert_eq!(t("light-dark(rgb(1, 2, 3), #fff)"), "rgb(1, 2, 3)");
+        assert_eq!(t("light-dark(rgb(1, 2, 3), #fff)"), "rgb(1,2,3)");
     }
     #[test]
     fn variables() {
-        assert_eq!(t(":root{--a: var(--b);--b:#123}x{fill:var(--a)}y{fill:var(--c, red)}z{fill:var(--d)}"), ":root{--a: #123;--b:#123}x{fill:#123}y{fill:red}z{fill:var(--d)}");
+        assert_eq!(t(":root{--a: var(--b);--b:#123}x{fill:var(--a)}y{fill:var(--c, red)}z{fill:var(--d)}"), ":root{--a: #123;--b:#123}x{fill:#123}y{fill:red}z{fill:inherit}");
         assert!(t(
             "<style>:root,svg{--a:#111}@media x{:root{--a:#222}}.dark{--a:#333}y{fill:var(--a)}"
         )
@@ -296,5 +342,25 @@ mod tests {
         );
         assert!(t("--a:var(--a)var(--a);x:var(--a)").len() < 100_000);
         assert_eq!(t("çvar(--ğ"), "çvar(--ğ");
+        // Only the root counts: not a comment, a media query, a child element.
+        for other in [
+            ":root{--a:#111;/* --a:#222; */}",
+            ":root{--a:#111}@media x{/* y */ :root{--a:#222}}",
+            ":root{--a:#111}@media x{z{b:c}:root{--a:#222}}",
+            "@property --a{syntax:'<color>'}.b{--a:#222}:root{--a:#111}",
+            "</style><desc>{</desc><style>.b{--a:#222}:root{--a:#111}",
+            ":root{--a:#111}</style><g style=\"--a:#222\"/><style>",
+        ] {
+            assert!(t(&format!("<style>{other}y{{fill:var(--a)}}")).contains("fill:#111"));
+        }
+        assert!(t("<style>:root{--f:\"A 3\",B}y{font-family:var(--f)}")
+            .contains("family:&quot;A 3&quot;,B"));
+        assert!(t("<g style='--f:&#39;A&#39;;fill:var(--f)'/>").ends_with(";fill:'/>"));
+        assert!(t("<![CDATA[:root{--f:'A 3'}a<b&c{f:var(--f)}]]><y/>")
+            .ends_with("}a<b&c{f:'A 3'}]]><y/>"));
+        assert!(
+            t("<style>:root{--f:'A',B}</style><y font-family='var(--f)'/>")
+                .contains("='&quot;A&quot;,B'")
+        );
     }
 }

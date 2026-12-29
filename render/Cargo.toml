@@ -11,9 +11,7 @@ crate-type = ["staticlib"]
 [dependencies]
 resvg = "0.51"
 zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
-flate2 = "1"  # gives zip its pure Rust inflate
+flate2 = "1"  # unpacks SVGZ, and gives zip its pure Rust inflate
 
 [profile.release]
-opt-level = 3
 lto = true
-strip = true

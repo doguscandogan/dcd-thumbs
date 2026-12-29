@@ -5,20 +5,19 @@
 #include <shlwapi.h>
 #include <algorithm>
 #include <functional>
-#include <memory>
 #include <new>
 #include <vector>
 
 typedef unsigned long long u64;
 typedef std::vector<BYTE> Bytes;
-struct Bad {};  // malformed or unsupported file
+struct Bad {};    // malformed or unsupported file
+struct Empty {};  // nothing visible in it: keep the normal icon
 
 class Reader {
     IStream* s;
-    std::vector<BYTE> buf;
-    u64 base = 0;
+    Bytes buf;
+    u64 total, base = 0;
     size_t have = 0, at = 0;
-    u64 total = 0;
 
 public:
     explicit Reader(IStream* st) : s(st), buf(1 << 18) {
@@ -41,10 +40,7 @@ public:
         base = p;
         have = at = 0;
     }
-    void skip(u64 n) {
-        if (n > total - pos()) throw Bad();
-        seek(pos() + n);
-    }
+    void skip(u64 n) { seek(pos() + n); }
     void read(BYTE* d, size_t n) {
         while (n) {
             if (at == have) {
@@ -70,16 +66,8 @@ public:
     }
 };
 
-// One stored preview image. The worker decodes all candidates and keeps the most detailed one.
-struct Preview {
-    char format;
-    Bytes data;
-};  // 'J' JPEG, 'T' TIFF
-
 // image.cpp
-void fit(int w, int h, int cx, int& tw, int& th);  // shrink to cx, never enlarge
-HBITMAP makeBitmap(int w, int h, BYTE** bits);     // 32-bit top-down, premultiplied BGRA
-HBITMAP shrink(const Bytes& bgra, int w, int h, int tw, int th);
+HBITMAP makeBitmap(int w, int h, BYTE** bits);  // 32-bit top-down, premultiplied BGRA
 struct Shades {
     int dark = 0, light = 0, clear = 0;
     bool empty = true;
@@ -89,6 +77,7 @@ enum class Backdrop { White, Checker };
 void paintBehind(BYTE* bgra, int w, int h, Backdrop kind);
 // Dark artwork on a transparent background disappears in Explorer's dark theme and white artwork in the light one.
 // Paints white or a checkerboard behind it if more than these percentages of it are that dark or light.
+// Throws Empty if nothing is visible.
 void keepVisible(BYTE* bgra, int w, int h, int darkPercent, int lightPercent);
 
 // colour.cpp
@@ -98,7 +87,8 @@ bool toSrgb(const Bytes& icc, int channels, Bytes* planes, size_t count);  // fi
 HBITMAP inWorker(char kind, u64 size, const std::function<void(BYTE*)>& fill, int cx);
 
 // documents.cpp: PDF, AI, EPS, INDD, SVG, Sketch, KRA, ORA
-HBITMAP previewThumbnail(const std::vector<Preview>& previews, int cx);
+// Draws the most detailed of these JPEGs and TIFFs.
+HBITMAP previewThumbnail(const std::vector<Bytes>& previews, int cx);
 HBITMAP documentThumbnail(Reader& r, int cx);
 
 // psd.cpp
